@@ -6,30 +6,20 @@ import { getAgentDir, setAgentDir } from "@oh-my-pi/pi-utils";
 import type { ModelSearchParams, SearchDefinition, SearchHost, SearchRequest } from "../src/hook";
 import { clearPapersCache } from "../src/providers/papers/index";
 import { resetGdeltRequestSlotsForTests } from "../src/providers/gdelt";
+import { resetPaperSlotsForTests } from "../src/providers/papers/http";
+import { resetOpenAireAllowanceForTests } from "../src/providers/papers/repositories";
 import { registerProviders } from "../src/register";
 import { parseSearchQuery } from "../src/search/query";
 import type { FetchImpl, SearchParams, SearchResponse } from "../src/search/types";
 
 const ENV = [
-	"BIFROST_MCP_ENDPOINT",
-	"BIFROST_MCP_URL",
-	"BIFROST_MCP_API_KEY",
-	"BIFROST_API_KEY",
-	"BIFROST_SERPAPI_ENGINE",
+	"BASE_NONCOMMERCIAL", "BASE_API_KEY",
 	"FIRECRAWL_BASE_URL",
 	"FIRECRAWL_API_URL",
 	"PAPERS_SOURCES",
 	"PAPERS_EMAIL",
 	"SEC_EDGAR_USER_AGENT",
 ];
-
-export const GATEWAY_KEY = "gateway-key-fake";
-export const GATEWAY_URL = "https://gateway.test/mcp";
-
-export function useGateway(): void {
-	process.env.BIFROST_MCP_ENDPOINT = GATEWAY_URL;
-	process.env.BIFROST_MCP_API_KEY = GATEWAY_KEY;
-}
 
 /** Gives each test an empty omp home and none of the machine's own settings. */
 export function isolate(): { writeConfig(yaml: string): void } {
@@ -44,6 +34,8 @@ export function isolate(): { writeConfig(yaml: string): void } {
 		for (const name of ENV) delete process.env[name];
 		clearPapersCache();
 		resetGdeltRequestSlotsForTests();
+		resetPaperSlotsForTests();
+		resetOpenAireAllowanceForTests();
 	});
 	afterEach(() => fs.rmSync(path.join(dir, "config.yml"), { force: true }));
 	afterAll(() => {
@@ -194,12 +186,6 @@ export const hanging: FetchImpl = (_input, init) => {
 	signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
 	return promise;
 };
-
-/** The gateway's reply to a tool call that returned `value`. */
-export function gatewayReply(value: unknown): Response {
-	const text = `Execution completed successfully.\nReturn value: ${JSON.stringify(value)}\n\nEnvironment: starlark`;
-	return Response.json({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text }] } });
-}
 
 export async function failure(run: Promise<unknown>): Promise<Error & { status?: number }> {
 	try {

@@ -1,6 +1,6 @@
 /** What each provider sends for a query with directives, dates and limits, and which key goes where. */
 import { describe, expect, it } from "bun:test";
-import { answering, failure, gatewayReply, isKeyless, isolate, modelSearch, search, useGateway } from "./helpers";
+import { answering, failure, isKeyless, isolate, modelSearch, search } from "./helpers";
 
 const { writeConfig } = isolate();
 
@@ -133,33 +133,78 @@ describe("papers", () => {
 	});
 });
 
+it("merges direct Google Scholar results into papers without exposing the key to other indexes", async () => {
+	const fetch = answering(({ url }) => url.hostname === "serpapi.com"
+		? Response.json({ organic_results: [{
+			title: "Carbon storage", link: "https://example.com/storage",
+			publication_info: { authors: [{ name: "A. Example" }], summary: "A. Example - Journal, 2025 - host" },
+			inline_links: { cited_by: { total: 14 } },
+		}] })
+		: Response.json({ message: { items: [] } }));
+	const response = await search("papers", fetch, {
+		query: "carbon storage after:2024-01-01 before:2026-01-01",
+		settings: { "papers.sources": "scholar,crossref" }, keys: { serpapi: "serp-test" },
+	});
+	expect(response.sources[0]?.title).toContain("Carbon storage");
+	expect(fetch.calls.map(call => call.url.hostname).sort()).toEqual(["api.crossref.org", "serpapi.com"]);
+	const direct = fetch.calls.find(call => call.url.hostname === "serpapi.com")!;
+	expect(Object.fromEntries(direct.url.searchParams)).toMatchObject({
+		engine: "google_scholar", api_key: "serp-test", as_ylo: "2024", as_yhi: "2025",
+	});
+	expect(fetch.calls.find(call => call !== direct)!.url.href).not.toContain("serp-test");
+});
+
 describe("serpapi", () => {
-	it("uses the user's key before the gateway, and the full engine for a recency filter", async () => {
-		useGateway();
+	const keys = { serpapi: "serp-fake" };
+	const VIDEO = "dQw4w9WgXcQ";
+
+	it("uses the light engine, and the full one for a recency filter", async () => {
 		const fetch = reply({ organic_results: [] });
-		await search("serpapi", fetch, { keys: { serpapi: "serp-fake" }, recency: "day" });
-		expect(fetch.calls).toHaveLength(1);
-		const { url } = fetch.calls[0]!;
-		expect([url.hostname, url.searchParams.get("engine"), url.searchParams.get("tbs")]).toEqual([
-			"serpapi.com",
-			"google",
-			"qdr:d",
+		await search("serpapi", fetch, { keys });
+		await search("serpapi", fetch, { keys, recency: "day" });
+		expect(
+			fetch.calls.map(({ url }) => [url.hostname, url.searchParams.get("engine"), url.searchParams.get("tbs")]),
+		).toEqual([
+			["serpapi.com", "google_light", null],
+			["serpapi.com", "google", "qdr:d"],
 		]);
 	});
 
-	it("uses the gateway without a key", async () => {
-		useGateway();
-		const fetch = answering(() => gatewayReply({ organic_results: [{ title: "A", link: "https://example.com/a" }] }));
-		const response = await search("serpapi", fetch);
-		expect(response.authMode).toBe("bifrost-gateway");
-		expect(fetch.calls[0]!.body.params.arguments.code).toContain('SerpAPI.search(mode="compact"');
+	it.each<[string, string, unknown]>([
+		["serpapi-scholar", "google_scholar", { organic_results: [{ title: "A", link: "https://example.com/a" }] }],
+		["serpapi-news", "google_news", { news_results: [{ title: "A", link: "https://example.com/a" }] }],
+		["serpapi-patents", "google_patents", { organic_results: [{ title: "A", patent_link: "https://example.com/a" }] }],
+		["serpapi-forums", "google_forums", { organic_results: [{ title: "A", link: "https://example.com/a" }] }],
+		["serpapi-transcript", "youtube_video_transcript", { transcript: [{ snippet: "hi", start_time_text: "0:00" }] }],
+	])("%s asks SerpApi's %s engine with the user's key", async (id, engine, body) => {
+		const fetch = reply(body);
+		const response = await search(id, fetch, { keys, query: VIDEO });
+		expect(response.authMode).toBe("api_key");
+		expect(response.sources).toHaveLength(1);
+		const asked = fetch.calls.filter(({ url }) => url.hostname === "serpapi.com");
+		expect(asked.map(({ url }) => [url.searchParams.get("engine"), url.searchParams.get("api_key")])).toEqual([
+			[engine, "serp-fake"],
+		]);
+		const others = fetch.calls.filter(call => !asked.includes(call));
+		expect(others.map(({ url }) => url.hostname)).toEqual(id === "serpapi-transcript" ? ["www.youtube.com"] : []);
+		expect(others.map(({ url }) => url.href).join()).not.toContain("serp-fake");
 	});
 
-	it("asks the Scholar engine for a scholarly search", async () => {
-		useGateway();
-		const fetch = answering(() => gatewayReply({ result: "" }));
-		await failure(search("serpapi-scholar", fetch));
-		expect(fetch.calls[0]!.body.params.arguments.code).toContain('"engine": "google_scholar"');
+	it.each([
+		"serpapi",
+		"serpapi-scholar",
+		"serpapi-news",
+		"serpapi-patents",
+		"serpapi-forums",
+		"serpapi-transcript",
+	])("%s reports an exhausted quota after one request", async id => {
+		const fetch = answering(() =>
+			Response.json({ error: "Your account has run out of searches." }, { status: 429 }),
+		);
+		const error = await failure(search(id, fetch, { keys, query: VIDEO }));
+		expect(error.status).toBe(429);
+		expect(error.message).toContain("quota exhausted");
+		expect(fetch.calls.filter(({ url }) => url.hostname === "serpapi.com")).toHaveLength(1);
 	});
 });
 

@@ -1,29 +1,20 @@
 /**
  * Timestamped YouTube transcripts from SerpApi's `youtube_video_transcript`
- * engine, reached through the Bifrost MCP gateway.
- *
- * The gateway caps an `executeToolCode` return value at 32 KiB, and a long
- * video's transcript runs to 100 KB and more. The sandbox therefore projects
- * SerpApi's reply down to `m:ss text` lines and hands them back in pages under
- * the cap; SerpApi serves the repeated identical search from its cache, so the
- * extra pages cost neither quota nor a fresh scrape.
+ * engine, reached with the user's SerpApi key.
  */
-import {
-	asArray,
-	asRecord,
-	callGatewayCode,
-	GatewayError,
-	type GatewayCallOptions,
-	toStarlark,
-} from "../gateway/client";
-import type { FetchImpl } from "../search/types";
+import { asRecord } from "@oh-my-pi/pi-utils";
+import { type FetchImpl, type SearchParams, SearchProviderError } from "../search/types";
+import { normalizeSearchText, withHardTimeout } from "../search/utils";
+import { requestSerpApi, serpApiRecords } from "./serpapi";
 
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
-/** Bytes of transcript lines per page; leaves room under the 32 KiB cap for JSON quoting and chapters. */
-const PAGE_BYTES = 24_000;
-/** ~5 hours of speech; a longer transcript is cut with a note rather than fetched without bound. */
-const MAX_PAGES = 12;
+/** ~5 hours of speech; a longer transcript is cut with a note rather than returned without bound. */
+const MAX_TRANSCRIPT_CHARS = 288_000;
 const OEMBED_URL = "https://www.youtube.com/oembed";
+/** The title is a nicety, so a slow oEmbed never holds up a transcript for longer than this. */
+const OEMBED_TIMEOUT_MS = 5_000;
+const TRANSCRIPT_JSON_RESTRICTOR =
+	"transcript[].{snippet,start_time_text},chapters[].{chapter,start_time_text},available_transcripts[].{language_code,type,selected},error";
 
 interface YouTubeChapter {
 	title: string;
@@ -35,10 +26,12 @@ interface YouTubeTranscript {
 	url: string;
 	title?: string;
 	channel?: string;
+	/** Language of the transcript, when SerpApi names it. */
+	language?: string;
 	chapters: YouTubeChapter[];
 	/** `m:ss text` lines in playback order. */
 	lines: string[];
-	/** Segments SerpApi returned; more than `lines.length` when the page cap cut the transcript. */
+	/** Segments SerpApi returned; more than `lines.length` when the length limit cut the transcript. */
 	totalSegments: number;
 }
 
@@ -70,54 +63,6 @@ export function youtubeVideoId(input: string): string | undefined {
 	return id && VIDEO_ID.test(id) ? id : undefined;
 }
 
-/** Starlark snippet returning one page of projected transcript lines, starting at segment `start`. */
-function pageCode(videoId: string, start: number): string {
-	return [
-		"def page(start, budget):",
-		`    r = SerpAPI.search(mode="compact", params={"engine": "youtube_video_transcript", "v": ${toStarlark(videoId)}})`,
-		'    if type(r) != "dict" or type(r.get("result")) != "string":',
-		'        fail("SerpApi returned no transcript payload: " + str(r)[:300])',
-		'    d = json.decode(r["result"])',
-		'    if d.get("error"):',
-		'        return {"error": str(d["error"])}',
-		'    segs = d.get("transcript") or []',
-		"    lines = []",
-		"    used = 0",
-		"    for s in segs[start:]:",
-		'        line = (s.get("start_time_text") or "") + " " + (s.get("snippet") or "")',
-		"        if lines and used + len(line) > budget:",
-		"            break",
-		"        lines.append(line)",
-		"        used += len(line) + 8",
-		'    out = {"total": len(segs), "lines": lines}',
-		"    if start == 0:",
-		'        out["chapters"] = [{"title": c.get("chapter") or "", "start": c.get("start_time_text") or ""} for c in (d.get("chapters") or [])]',
-		"    return out",
-		`result = page(${start}, ${PAGE_BYTES})`,
-	].join("\n");
-}
-
-interface TranscriptPage {
-	total: number;
-	lines: string[];
-	chapters?: YouTubeChapter[];
-}
-
-function parsePage(value: unknown): TranscriptPage {
-	const record = asRecord(value);
-	if (!record) throw new GatewayError("SerpApi transcript page was not an object.", 502);
-	if (typeof record.error === "string") throw new GatewayError(`SerpApi: ${record.error}`, 404);
-	const total = typeof record.total === "number" ? record.total : 0;
-	const lines = asArray(record.lines).filter((line): line is string => typeof line === "string");
-	const chapters = asArray(record.chapters).flatMap(entry => {
-		const chapter = asRecord(entry);
-		return typeof chapter?.title === "string" && chapter.title
-			? [{ title: chapter.title, start: typeof chapter.start === "string" ? chapter.start : "" }]
-			: [];
-	});
-	return { total, lines, chapters };
-}
-
 /** Title and channel from YouTube's keyless oEmbed endpoint; omitted when it does not answer. */
 async function fetchOEmbed(
 	url: string,
@@ -138,38 +83,75 @@ async function fetchOEmbed(
 }
 
 /**
- * Fetch the transcript of `videoId`, paging under the gateway cap.
+ * Fetch the transcript of `videoId` with the user's SerpApi key in one request,
+ * cut at {@link MAX_TRANSCRIPT_CHARS}.
  *
- * @throws GatewayError when the gateway is unconfigured or fails, when SerpApi
- * reports no transcript (captions disabled, private video), or when the video
- * has no transcript segments.
+ * # Errors
+ * {@link SearchProviderError}: 404 when the video has no transcript, otherwise
+ * as {@link requestSerpApi}. Aborts and timeouts propagate.
  */
-export async function fetchYouTubeTranscript(
+export async function fetchYouTubeTranscriptDirect(
 	videoId: string,
-	options: GatewayCallOptions = {},
+	apiKey: string,
+	options: Pick<SearchParams, "signal" | "timeoutMs" | "fetch"> & { language?: string } = {},
 ): Promise<YouTubeTranscript> {
 	const url = `https://www.youtube.com/watch?v=${videoId}`;
-	const [first, meta] = await Promise.all([
-		callGatewayCode(pageCode(videoId, 0), options).then(parsePage),
-		fetchOEmbed(url, options.signal, options.fetch ?? fetch),
+	const [data, meta] = await Promise.all([
+		requestSerpApi(apiKey, {
+			engine: "youtube_video_transcript",
+			query: { v: videoId, language_code: options.language },
+			jsonRestrictor: TRANSCRIPT_JSON_RESTRICTOR,
+			provider: "serpapi-transcript",
+			signal: options.signal,
+			timeoutMs: options.timeoutMs,
+			fetch: options.fetch,
+		}),
+		fetchOEmbed(
+			url,
+			withHardTimeout(options.signal, Math.min(options.timeoutMs ?? OEMBED_TIMEOUT_MS, OEMBED_TIMEOUT_MS)),
+			options.fetch ?? fetch,
+		),
 	]);
-	if (first.total === 0 || first.lines.length === 0) {
-		throw new GatewayError(`SerpApi returned no transcript segments for video ${videoId}.`, 404);
+	const lines: string[] = [];
+	let totalSegments = 0;
+	let used = 0;
+	for (const segment of serpApiRecords(data.transcript)) {
+		const snippet = normalizeSearchText(segment.snippet);
+		if (!snippet) continue;
+		totalSegments++;
+		if (used >= MAX_TRANSCRIPT_CHARS) continue;
+		const line = `${normalizeSearchText(segment.start_time_text) ?? ""} ${snippet}`.trim();
+		lines.push(line);
+		used += line.length;
 	}
-	const lines = [...first.lines];
-	for (let pages = 1; lines.length < first.total && pages < MAX_PAGES; pages++) {
-		const next = parsePage(await callGatewayCode(pageCode(videoId, lines.length), options));
-		if (next.lines.length === 0) break;
-		lines.push(...next.lines);
+	if (totalSegments === 0) {
+		throw new SearchProviderError(
+			"serpapi-transcript",
+			`SerpApi returned no transcript segments for video ${videoId}.`,
+			404,
+		);
 	}
+	const selected = serpApiRecords(data.available_transcripts).find(entry => entry.selected === true);
+	const code = normalizeSearchText(selected?.language_code);
+	const notes = [
+		selected?.type === "asr" ? "auto-generated" : undefined,
+		// SerpApi answers with the video's default transcript when it lacks the requested language.
+		code && options.language && code.toLowerCase() !== options.language.toLowerCase()
+			? `${options.language} is not available`
+			: undefined,
+	].filter(Boolean);
 	return {
 		videoId,
 		url,
 		title: meta.title,
 		channel: meta.channel,
-		chapters: first.chapters ?? [],
+		language: code && (notes.length > 0 ? `${code} (${notes.join(", ")})` : code),
+		chapters: serpApiRecords(data.chapters).flatMap(entry => {
+			const title = normalizeSearchText(entry.chapter);
+			return title ? [{ title, start: normalizeSearchText(entry.start_time_text) ?? "" }] : [];
+		}),
 		lines,
-		totalSegments: first.total,
+		totalSegments,
 	};
 }
 
@@ -177,6 +159,7 @@ export async function fetchYouTubeTranscript(
 export function renderYouTubeTranscript(transcript: YouTubeTranscript): string {
 	const parts = [`# ${transcript.title ?? `YouTube video ${transcript.videoId}`}`, ""];
 	if (transcript.channel) parts.push(`**Channel:** ${transcript.channel}`);
+	if (transcript.language) parts.push(`**Language:** ${transcript.language}`);
 	parts.push(`**Video ID:** ${transcript.videoId}`, `**URL:** ${transcript.url}`, "");
 	if (transcript.chapters.length > 0) {
 		parts.push("## Chapters", "", ...transcript.chapters.map(chapter => `- ${chapter.start} ${chapter.title}`), "");
@@ -185,7 +168,7 @@ export function renderYouTubeTranscript(transcript: YouTubeTranscript): string {
 	if (transcript.lines.length < transcript.totalSegments) {
 		parts.push(
 			"",
-			`*Transcript cut after ${transcript.lines.length} of ${transcript.totalSegments} segments (page limit).*`,
+			`*Transcript cut after ${transcript.lines.length} of ${transcript.totalSegments} segments (length limit).*`,
 		);
 	}
 	return `${parts.join("\n")}\n`;

@@ -65,6 +65,8 @@ function toPaper(work: Work): Paper | undefined {
 		arxiv: normalizeArxivId(doi) ?? normalizeArxivId(landing),
 		url: landing ?? work.id ?? undefined,
 		pdfUrl: work.best_oa_location?.pdf_url ?? undefined,
+		// OpenAlex exposes the Unpaywall dataset without requiring a contact address.
+		oaUrl: work.best_oa_location?.landing_page_url ?? undefined,
 		abstract: rebuildAbstract(work.abstract_inverted_index),
 		authors: (work.authorships ?? [])
 			.slice(0, MAX_AUTHORS)
@@ -100,9 +102,9 @@ async function workId(ref: WorkRef, context: SourceContext): Promise<string> {
 	return id;
 }
 
-async function search(query: PaperQuery, context: SourceContext): Promise<Paper[]> {
+async function search(query: PaperQuery, context: SourceContext, sourceId?: string): Promise<Paper[]> {
 	const params = baseParams(context);
-	if (query.doi) {
+	if (query.doi && !sourceId) {
 		const work = await getJson<Work>(
 			"OpenAlex",
 			`${WORKS_URL}/doi:${query.doi}?${params}`,
@@ -112,23 +114,41 @@ async function search(query: PaperQuery, context: SourceContext): Promise<Paper[
 		return work ? [toPaper(work)].filter(paper => paper !== undefined) : [];
 	}
 	const filters: string[] = [];
+	if (sourceId) {
+		filters.push(`locations.source.id:${sourceId}`);
+		if (query.doi) filters.push(`doi:${query.doi}`);
+		params.set("select", `${SELECT},locations`);
+	}
 	if (query.cites) filters.push(`cites:${await workId(query.cites, context)}`);
 	if (query.refs) filters.push(`cited_by:${await workId(query.refs, context)}`);
 	if (query.after) filters.push(`from_publication_date:${query.after}`);
 	if (query.before) filters.push(`to_publication_date:${dayBefore(query.before)}`);
 	if (filters.length > 0) params.set("filter", filters.join(","));
-	if (query.text) params.set("search", query.text);
+	if (query.text && !query.doi) params.set("search", query.text);
 	// A pure citation hop has no relevance score; surface the most-cited works first.
 	else params.set("sort", "cited_by_count:desc");
 	params.set("per_page", String(query.limit));
-	const data = await getJson<{ results?: Work[] | null }>(
+	const data = await getJson<{ results?: (Work & { locations?: { source?: { id?: string } }[] })[] | null }>(
 		"OpenAlex",
 		`${WORKS_URL}?${params}`,
 		context,
 		headers(context),
 	);
-	return (data?.results ?? []).flatMap(work => toPaper(work) ?? []);
+	return (data?.results ?? []).flatMap(work => {
+		if (sourceId && !work.locations?.some(location => location.source?.id === `https://openalex.org/${sourceId}`)) return [];
+		const paper = toPaper(work);
+		if (!paper || (query.doi && paper.doi !== query.doi)) return [];
+		return [paper];
+	});
 }
+
+/** Repository-scoped metadata. Do not scrape archived sites or restricted PDF endpoints. */
+export const archiveSources: readonly PaperSource[] = [
+	{ id: "citeseerx", label: "CiteSeerX (via OpenAlex)", keyProvider: "openalex", unsupported: () => undefined,
+		search: (query, context) => search(query, context, "S4306400349") },
+	{ id: "iacr", label: "IACR ePrint (via OpenAlex)", keyProvider: "openalex", unsupported: () => undefined,
+		search: (query, context) => search(query, context, "S2764847869") },
+];
 
 export const openAlexSource: PaperSource = {
 	id: "openalex",

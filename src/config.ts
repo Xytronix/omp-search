@@ -1,6 +1,6 @@
 /**
  * Read search settings only from the user's config file. A project must not
- * be able to add gateway engines or change what is sent to third parties.
+ * be able to add MCP engines or change what is sent to third parties.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";

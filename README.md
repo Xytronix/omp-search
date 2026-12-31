@@ -8,16 +8,15 @@ An [omp](https://github.com/can1357/oh-my-pi) extension that adds web search pro
 |---|---|---|
 | `sec` | Full text of SEC EDGAR filings since 2001 | nothing |
 | `gdelt` | News from around the world, last three months | nothing |
-| `papers` | Academic papers from OpenAlex, Semantic Scholar, Europe PMC, Crossref, CORE and Google Scholar, merged into one list | nothing; optional keys below. Google Scholar needs your own gateway and is skipped without it |
+| `context` | Context.dev web search | keyless for basic queries, optional key for additional features |
+| `papers` | Ranked academic results across selected indexes | see the index list below |
+| Individual academic indexes | One index using the same query syntax and deduplication | that index's credentials only |
 | `firecrawl-dev` | GitHub issues, merged pull requests, READMEs and curated docs | nothing; a Firecrawl key raises the limit |
-| `serpapi` | Google results | a SerpApi key, or your own gateway |
-| `serpapi-scholar`, `serpapi-news`, `serpapi-patents`, `serpapi-forums` | Google Scholar, News, Patents and forum results | your own gateway |
-| `serpapi-transcript` | Transcript of a YouTube video (give its address or id) | your own gateway |
-| your own names | Any search tool on your own gateway | your own gateway |
+| `serpapi`, `serpapi-scholar`, `serpapi-news`, `serpapi-patents`, `serpapi-forums` | Google, Scholar, News, Patents and forum results | a SerpApi key |
+| `serpapi-transcript` | Timestamped transcript of a YouTube video (give its URL or id) | a SerpApi key |
+| your own names | Custom search tools | a standard MCP server |
 
 It also lets these model providers search with their own models, on the key you already use for them: Mistral, Groq (GPT-OSS models), Moonshot, MiniMax (Token Plan), Venice and Qianfan. Some of them charge for each search.
-
-"Your own gateway" is a [Bifrost](https://github.com/maximhq/bifrost) MCP gateway that you run and configure yourself. Without one, everything that needs it stays hidden.
 
 A provider that needs a key is not offered until you set one. If you name a provider and it fails, you see its error; the extension never sends your search to a different provider instead.
 
@@ -62,50 +61,82 @@ Set keys as environment variables, or store them with `/login <name>`.
 
 | Variable | `/login` name | For |
 |---|---|---|
-| `SERPAPI_API_KEY` | `serpapi` | `serpapi` |
+| `SERPAPI_API_KEY` | `serpapi` | All `serpapi` providers and Google Scholar in `papers` |
 | `FIRECRAWL_API_KEY` | `firecrawl` | `firecrawl-dev`, optional |
 | `OPENALEX_API_KEY` | `openalex` | `papers`, optional |
 | `SEMANTIC_SCHOLAR_API_KEY` | `semantic-scholar` | `papers`, optional |
 | `CORE_API_KEY` | `core` | `papers`, optional |
+| `CONTEXT_DEV_API_KEY` | `context` | Basic web searches allow up to ten results without a key. Larger keyed searches can cost extra credits. |
+| `NCBI_API_KEY` | `ncbi` | PubMed and PMC, optional |
+| `OPENREVIEW_TOKEN` | `openreview` | Required bearer token. Renew expired tokens yourself. |
+| `ZENODO_TOKEN` | `zenodo` | Optional bearer token |
+| `OPENAIRE_TOKEN` | `openaire` | Optional short-lived token; anonymous limit 60 requests per hour |
+| `BASE_API_KEY` | `base` | Approved non-commercial use only. Also set `BASE_NONCOMMERCIAL=1`. |
 
 | Setting | Variable | Meaning |
 |---|---|---|
-| `papers.sources` | `PAPERS_SOURCES` | Which indexes to ask, separated by commas: `openalex`, `semantic`, `europepmc`, `crossref`, `scholar`, `core`. Default: all |
-| `papers.email` | `PAPERS_EMAIL` | Your email address, sent to OpenAlex, Semantic Scholar, Crossref and CORE when they are asked. It also turns on Unpaywall, which finds free copies of papers and gets the address too. Default: none is sent |
+| `papers.sources` | `PAPERS_SOURCES` | Comma-separated index IDs in priority order. Default: `openalex,semantic,europepmc,crossref,scholar,core`. |
+| `papers.email` | `PAPERS_EMAIL` | Optional contact for the paper indexes and direct Unpaywall v2 enrichment. Leave empty to send no email. |
 | | `SEC_EDGAR_USER_AGENT` | Your name and email address, which the SEC asks automated clients to send |
 
 Change the two settings in `/settings` under this plugin, or keep them in `config.yml`. The plugin's setting wins over `config.yml`, which wins over the variable.
 
 If `providers.webKeyless` is off, omp skips the providers that would run without a key of yours.
 
-### Your own gateway
+### Academic indexes
 
-Set both `BIFROST_MCP_ENDPOINT` and `BIFROST_MCP_API_KEY`, or add the gateway to omp's user `mcp.json` as the server `bifrost` with an `Authorization: Bearer` header. The `serpapi` names expect a server called `SerpAPI` on it.
+Each ID works as `web/<id>` and as a `papers.sources` entry. For example, `PAPERS_SOURCES=arxiv,dblp,openalex` selects three indexes for `web/papers`. An unavailable or incompatible index is skipped with a reason. Slow sources can miss the aggregate deadline; select one directly to wait for it.
 
-Any other search tool on the gateway becomes a provider through your own `config.yml`:
+| IDs | Coverage and access |
+|---|---|
+| `openalex`, `semantic`, `europepmc`, `crossref`, `scholar`, `core` | OpenAlex, Semantic Scholar, Europe PMC, Crossref, Google Scholar via SerpApi, and CORE. These are the defaults. |
+| `arxiv`, `dblp`, `openreview` | arXiv Atom, dblp bibliography and public OpenReview submissions. arXiv requests are serialized and spaced by at least 3.1 seconds per process. Respect the [shared arXiv usage limits](https://info.arxiv.org/help/api/tou.html) across clients. |
+| `pubmed`, `pmc` | NCBI E-utilities citation summaries. [NCBI disclaimer and copyright notice](https://www.ncbi.nlm.nih.gov/About/disclaimer.html). Provide an appropriate registered contact via `papers.email` when using NCBI. |
+| `biorxiv`, `medrxiv` | Keyword discovery through Europe PMC, exact preprint DOI and version lookup through the repository API. Preprints may not have been peer reviewed. |
+| `zenodo`, `openaire`, `doaj`, `hal` | Zenodo publications ([non-military use](https://about.zenodo.org/terms/)), [OpenAIRE Graph](https://graph.openaire.eu/docs/apis/terms) (CC BY, retain attribution), DOAJ articles and HAL metadata. |
+| `ssrn`, `ieee`, `acm` | Crossref metadata scoped to SSRN, IEEE and ACM DOI prefixes. Not direct searches of the publisher websites; records without matching DOIs are missing. |
+| `base` | [BASE HTTP interface](https://api.base-search.net/), only with an approved key and non-commercial use confirmation. |
+| `citeseerx`, `iacr` | OpenAlex records with a CiteSeerX or IACR ePrint repository location. Partial coverage, especially CiteSeerX. Not full archive searches. |
+
+Search returns metadata and links, not permission to redistribute a document. Check the licence of each work before downloading or reusing its contents.
+
+Use `web/papers` for the combined ranking or choose a single index, for example `web/crossref` with `doi:10.1038/nature12373`. An explicit choice ignores `papers.sources` without changing it. `web/semantic` uses the `semantic-scholar` login. `web/scholar` uses the academic result format; `web/serpapi-scholar` uses the standalone SerpApi format. Citation queries (`cites:` and `refs:`) require an index supporting them, such as OpenAlex.
+
+No email is needed for open-access links supplied by the indexes. OpenAlex includes [Unpaywall data](https://help.openalex.org/access/unpaywall/) with its results. With a contact email, missing links for works with DOIs are also checked via the [direct Unpaywall v2 API](https://unpaywall.org/api/v2), which requires an email. A landing page is labelled “Open access”, not “PDF”.
+
+With a SerpApi key, `papers` can use paid Google Scholar searches by default. To avoid this, set `papers.sources` to `openalex,semantic,europepmc,crossref,core`. Selecting `web/serpapi-scholar` still searches Scholar directly.
+
+### Direct MCP servers
+
+Add tools to `providers.mcpSearch` in your **user** `config.yml`, then restart omp. Each entry creates a `web/<name>` provider. Use a Streamable HTTP endpoint or a local stdio command, not both:
 
 ```yaml
 providers:
-  gatewaySearch:
+  mcpSearch:
     team-docs:
-      label: Team Docs
-      server: Docs
+      url: https://docs.example.org/mcp
+      headers:
+        Authorization: "Bearer ${DOCS_TOKEN}"
       tool: find
-      args:
-        q: "{query}"
-        count: "{limit}"
-      results:
-        path: items
-        title: title
-        url: url
-        snippet: text
+      args: { q: "{query}", count: "{limit}" }
+      results: { path: items, title: title, url: link, snippet: text }
+    local-index:
+      command: [/opt/team/bin/search-server, --stdio]
+      env: { INDEX_TOKEN: "${LOCAL_INDEX_TOKEN}" }
+      tool: search
+      args: { query: "{query}" }
+      results: { path: hits }
 ```
+
+Only configure servers and tools you trust. A command runs as your user, without a shell. Use absolute paths and keep secrets out of command arguments and URLs. The header and environment values above reference environment variables. Omit them for servers that need no credentials.
+
+Use the final endpoint URL: redirects are refused. Headers require HTTPS except on loopback. Streamable HTTP supports JSON and event-stream replies, not the legacy HTTP+SSE transport or interactive OAuth login. A local command starts once per search in your home directory. A missing variable or executable makes the provider unavailable.
 
 `{query}`, `{limit}` and `{recency}` are filled in for each search. `results` names the fields to read: `path` is the field that holds the list, and `date` and `answer` are optional. For a tool that answers with `key: value` text instead of JSON, set `format: records`. `maxResults` (1 to 50, default 10) caps the list. Entries in a project's config are ignored, so a repository cannot add one. Restart omp after a change.
 
 ## Privacy
 
-Your search goes only to the provider you chose. `papers` asks every index in `papers.sources`, and with `papers.email` set it also looks up the found papers at Unpaywall. `serpapi-transcript` also asks YouTube for the title of the video. The extension writes no searches, keys or addresses to omp's log, and removes keys and addresses from error messages.
+`papers` queries the selected indexes and, with `papers.email` set, looks up results at Unpaywall. `serpapi-transcript` also asks YouTube for the video title. Direct Forums searches requesting more than ten results can cost two SerpApi searches. Each custom MCP tool receives the arguments you map; its server controls where they go next. Keep credentials in the configured environment variables, not in query templates.
 
 ## Development
 
@@ -115,7 +146,7 @@ bun x tsc --noEmit -p tsconfig.json
 bun test
 ```
 
-The tests use made-up answers and keys and contact no service. The end-to-end searches run only when `OMP_WITH_HOOK` names the `packages/coding-agent` folder of an omp checkout that lets extensions add search providers.
+`bun test` runs offline with local fixtures and test keys. To include end-to-end searches, set `OMP_WITH_HOOK` to the `packages/coding-agent` folder of an omp checkout that lets extensions add search providers.
 
 ## License
 

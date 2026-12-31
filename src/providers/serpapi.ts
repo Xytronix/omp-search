@@ -32,6 +32,8 @@ const DEFAULT_NUM_RESULTS = 10;
 const MAX_NUM_RESULTS = 10;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_ERROR_BYTES = 8 * 1024;
+/** Longest upstream error text quoted in a message. */
+const MAX_ERROR_CHARS = 500;
 
 const RECENCY_TBS: Record<NonNullable<SearchParams["recency"]>, string> = {
 	day: "qdr:d",
@@ -52,13 +54,22 @@ const GOOGLE_JSON_RESTRICTOR = [
 ].join(",");
 
 /** Query parameters of one SerpApi request; `undefined` values are dropped. */
-type SerpApiQuery = Record<string, string | number | boolean | undefined>;
+export type SerpApiQuery = Record<string, string | number | boolean | undefined>;
 
-interface SerpApiRequest {
-	engine: "google" | "google_light";
+export interface SerpApiRequest {
+	engine:
+		| "google"
+		| "google_light"
+		| "google_scholar"
+		| "google_news"
+		| "google_patents"
+		| "google_forums"
+		| "youtube_video_transcript";
 	query: SerpApiQuery;
 	/** SerpApi `json_restrictor`: comma-separated fields to keep in the reply. */
 	jsonRestrictor?: string;
+	/** Id of the provider that errors are tagged with; default `serpapi`. */
+	provider?: string;
 	signal?: AbortSignal;
 	timeoutMs?: number;
 	fetch?: FetchImpl;
@@ -96,9 +107,14 @@ function buildSerpApiUrl(apiKey: string, request: Pick<SerpApiRequest, "engine" 
  * invalid JSON. Every message has the key removed: the request URL carries it,
  * and upstream or intermediary errors may echo that URL.
  */
-async function requestSerpApi(apiKey: string, request: SerpApiRequest): Promise<Record<string, unknown>> {
+export async function requestSerpApi(apiKey: string, request: SerpApiRequest): Promise<Record<string, unknown>> {
+	const provider = request.provider ?? "serpapi";
+	// Cut only after the key is out, so no part of it survives at the cut.
 	const redact = (text: string) =>
-		text.replaceAll(apiKey, "<redacted>").replace(/api_key=[^&\s"'<>]+/gi, "api_key=<redacted>");
+		text
+			.replaceAll(apiKey, "<redacted>")
+			.replace(/api_key=[^&\s"'<>]+/gi, "api_key=<redacted>")
+			.slice(0, MAX_ERROR_CHARS);
 	let response: Response;
 	try {
 		response = await (request.fetch ?? fetch)(buildSerpApiUrl(apiKey, request), {
@@ -107,34 +123,34 @@ async function requestSerpApi(apiKey: string, request: SerpApiRequest): Promise<
 		});
 	} catch (error) {
 		if (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError")) throw error;
-		throw new SearchProviderError("serpapi", `SerpApi request failed: ${redact(String(error))}`);
+		throw new SearchProviderError(provider, `SerpApi request failed: ${redact(String(error))}`);
 	}
 	if (!response.ok) {
-		const body = await readLimitedText(response, "serpapi", MAX_ERROR_BYTES, true);
+		const body = await readLimitedText(response, provider, MAX_ERROR_BYTES, true);
 		const message = redact(errorMessage(body));
 		if (/run out of searches/i.test(message)) {
 			throw new SearchProviderError(
-				"serpapi",
-				`serpapi: monthly search quota exhausted (${message})`,
+				provider,
+				`${provider}: monthly search quota exhausted (${message})`,
 				response.status,
 			);
 		}
 		throw (
-			classifyProviderHttpError("serpapi", response.status, body) ??
-			new SearchProviderError("serpapi", `SerpApi error (${response.status}): ${message}`, response.status)
+			classifyProviderHttpError(provider, response.status, body) ??
+			new SearchProviderError(provider, `SerpApi error (${response.status}): ${message}`, response.status)
 		);
 	}
-	const data = asRecord(tryParseJson(await readLimitedText(response, "serpapi", MAX_RESPONSE_BYTES)));
-	if (!data) throw new SearchProviderError("serpapi", "SerpApi returned invalid JSON", 502);
+	const data = asRecord(tryParseJson(await readLimitedText(response, provider, MAX_RESPONSE_BYTES)));
+	if (!data) throw new SearchProviderError(provider, "SerpApi returned invalid JSON", 502);
 	const error = normalizeSearchText(data.error);
 	if (error && !NO_RESULTS_PATTERN.test(error)) {
-		throw new SearchProviderError("serpapi", `SerpApi error: ${redact(error)}`, 400);
+		throw new SearchProviderError(provider, `SerpApi error: ${redact(error)}`, 400);
 	}
 	return data;
 }
 
 /** Records of an array-valued field, skipping non-objects. */
-function serpApiRecords(value: unknown): Record<string, unknown>[] {
+export function serpApiRecords(value: unknown): Record<string, unknown>[] {
 	if (!Array.isArray(value)) return [];
 	const records: Record<string, unknown>[] = [];
 	for (const entry of value) {

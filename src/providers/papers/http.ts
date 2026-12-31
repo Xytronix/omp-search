@@ -1,8 +1,35 @@
 /** JSON GET transport shared by the scholarly index adapters. */
-import { fetchWithRetry, tryParseJson } from "@oh-my-pi/pi-utils";
+import { fetchWithRetry, sleepUntil, tryParseJson, untilAborted } from "@oh-my-pi/pi-utils";
 import { SearchProviderError } from "../../search/types";
 import { readLimitedText } from "../../search/utils";
 import type { SourceContext } from "./types";
+
+interface Pace { next: number; ready: Promise<void> }
+const pools = new Map<string, Pace>();
+
+/** Each index shares a cancellable queue across standalone and aggregate calls. */
+export async function waitForPaperSlot(pool: string, intervalMs: number, signal: AbortSignal): Promise<void> {
+	let pace = pools.get(pool);
+	if (!pace) {
+		pace = { next: 0, ready: Promise.resolve() };
+		pools.set(pool, pace);
+	}
+	const previous = pace.ready;
+	const turn = Promise.withResolvers<void>();
+	pace.ready = previous.then(() => turn.promise);
+	try {
+		await untilAborted(signal, previous);
+		await sleepUntil(pace.next, signal);
+		signal.throwIfAborted();
+		pace.next = Date.now() + intervalMs;
+	} finally {
+		turn.resolve();
+	}
+}
+
+export function resetPaperSlotsForTests(): void {
+	pools.clear();
+}
 
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_ERROR_BYTES = 4 * 1024;
@@ -34,6 +61,7 @@ export async function getJson<T>(
 ): Promise<T | undefined> {
 	const response = await fetchWithRetry(url, {
 		headers: { Accept: "application/json", ...headers },
+		redirect: "error",
 		signal: context.signal,
 		fetch: context.fetch,
 		maxAttempts: 2,

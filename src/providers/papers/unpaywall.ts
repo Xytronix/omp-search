@@ -2,9 +2,8 @@
  * Unpaywall enrichment: fills the open-access copy of merged works that carry
  * a DOI but no PDF link.
  *
- * Unpaywall identifies callers by email, so enrichment runs only when `papers.email`
- * is configured. Best-effort: a failed lookup leaves its entry untouched and
- * never fails the search.
+ * Direct v2 requests require an email. OpenAlex supplies OA links from the
+ * same dataset without one. A failed enrichment never fails the search.
  * Docs: https://unpaywall.org/products/api
  */
 import type { FetchImpl } from "../../search/types";
@@ -36,30 +35,30 @@ interface UnpaywallOptions {
 	maxLookups?: number;
 }
 
-/** Best open-access URL Unpaywall knows for `doi`; `undefined` for closed, unknown or failed lookups. */
-async function lookup(doi: string, options: UnpaywallOptions): Promise<string | undefined> {
+/** Preserve the distinction between an open landing page and a downloadable PDF. */
+async function lookup(doi: string, options: UnpaywallOptions): Promise<OaLocation | undefined> {
 	const path = doi.toLowerCase().split("/").map(encodeURIComponent).join("/");
 	const url = `${API_URL}/${path}?email=${encodeURIComponent(options.email)}`;
 	const context = { fetch: options.fetch, signal: withHardTimeout(options.signal, LOOKUP_TIMEOUT_MS) };
 	const record = await getJson<UnpaywallRecord>("Unpaywall", url, context, { "User-Agent": userAgent(options.email) });
-	const location = record?.is_oa ? record.best_oa_location : undefined;
-	return location?.url_for_pdf || location?.url_for_landing_page || undefined;
+	return record?.is_oa ? record.best_oa_location ?? undefined : undefined;
 }
 
 /**
- * Set `pdfUrl` on entries with a DOI and no PDF link from Unpaywall's best
+ * Fill missing open-access links from Unpaywall's best
  * open-access location, looking up at most `maxLookups` entries in parallel.
  * Never rejects; resolves to the number of entries enriched.
  */
 export async function enrichWithUnpaywall(entries: MergedPaper[], options: UnpaywallOptions): Promise<number> {
 	const pending = entries
-		.filter(entry => entry.paper.doi && !entry.paper.pdfUrl)
+		.filter(entry => entry.paper.doi && !entry.paper.pdfUrl && !entry.paper.oaUrl)
 		.slice(0, options.maxLookups ?? DEFAULT_MAX_LOOKUPS);
 	const outcomes = await Promise.allSettled(
 		pending.map(async entry => {
-			const pdfUrl = await lookup(entry.paper.doi!, options);
-			if (!pdfUrl || entry.paper.pdfUrl) return false;
-			entry.paper.pdfUrl = pdfUrl;
+			const location = await lookup(entry.paper.doi!, options);
+			if (location?.url_for_pdf) entry.paper.pdfUrl = location.url_for_pdf;
+			else if (location?.url_for_landing_page) entry.paper.oaUrl = location.url_for_landing_page;
+			else return false;
 			return true;
 		}),
 	);

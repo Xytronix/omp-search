@@ -38,6 +38,7 @@ function mergeFields(into: Paper, next: Paper): void {
 	into.arxiv ??= next.arxiv;
 	into.url ??= next.url;
 	into.pdfUrl ??= next.pdfUrl;
+	into.oaUrl ??= next.oaUrl;
 	into.venue ??= next.venue;
 	if (next.abstract && next.abstract.length > (into.abstract?.length ?? 0)) into.abstract = next.abstract;
 	if (next.authors.length > into.authors.length) into.authors = next.authors;

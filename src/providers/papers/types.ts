@@ -6,7 +6,8 @@
 import type { FetchImpl } from "../../search/types";
 
 /** Indexes the provider can fan out to, in default ranking-tiebreak order. */
-export const PAPER_SOURCE_IDS = ["openalex", "semantic", "europepmc", "crossref", "scholar", "core"] as const;
+export const DEFAULT_PAPER_SOURCES = ["openalex", "semantic", "europepmc", "crossref", "scholar", "core"] as const;
+export const PAPER_SOURCE_IDS = [...DEFAULT_PAPER_SOURCES, "arxiv", "openreview", "dblp", "pubmed", "pmc", "biorxiv", "medrxiv", "zenodo", "openaire", "doaj", "hal", "ssrn", "ieee", "acm", "base", "citeseerx", "iacr"] as const;
 export type PaperSourceId = (typeof PAPER_SOURCE_IDS)[number];
 
 /** One paper as an index reports it, normalized across indexes. */
@@ -20,6 +21,8 @@ export interface Paper {
 	url?: string;
 	/** Open-access PDF location, when the index knows one. */
 	pdfUrl?: string;
+	/** Open-access landing page, not necessarily a PDF. */
+	oaUrl?: string;
 	abstract?: string;
 	authors: string[];
 	venue?: string;
@@ -55,6 +58,13 @@ export interface PaperQuery {
 	limit: number;
 }
 
+/** Keep coarser publication dates that overlap a requested boundary. */
+export function withinDates(published: string | undefined, query: PaperQuery): boolean {
+	if (!published) return true;
+	if (query.after && published < query.after.slice(0, published.length)) return false;
+	return !query.before || published <= dayBefore(query.before).slice(0, published.length);
+}
+
 /** Per-request transport and identity an adapter needs. */
 export interface SourceContext {
 	fetch: FetchImpl;
@@ -71,8 +81,9 @@ export interface PaperSource {
 	label: string;
 	/** Credential id whose key this index accepts (`openalex`, ...). */
 	keyProvider?: string;
+	requiresKey?: boolean;
 	/** Why the index cannot answer this query shape, or `undefined` when it can. */
-	unsupported(query: PaperQuery): string | undefined;
+	unsupported(query: PaperQuery, apiKeys?: ReadonlySet<string>, email?: string): string | undefined;
 	search(query: PaperQuery, context: SourceContext): Promise<Paper[]>;
 }
 

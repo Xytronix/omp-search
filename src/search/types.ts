@@ -7,6 +7,7 @@ export const SEARCH_LABELS: Readonly<Record<string, string>> = {
 	sec: "SEC EDGAR",
 	gdelt: "GDELT",
 	papers: "Academic Papers",
+	context: "Context.dev",
 	serpapi: "SerpApi",
 	"serpapi-scholar": "Google Scholar (SerpApi)",
 	"serpapi-news": "Google News (SerpApi)",

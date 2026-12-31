@@ -6,6 +6,7 @@
  * Keyless; a `mailto` (`papers.email`) moves calls into the polite pool.
  * Docs: https://api.crossref.org/swagger-ui/index.html
  */
+import { paced } from "./paced";
 import { getJson, userAgent } from "./http";
 import {
 	cleanText,
@@ -65,7 +66,10 @@ function toPaper(item: Item): Paper | undefined {
 	};
 }
 
-async function search(query: PaperQuery, context: SourceContext): Promise<Paper[]> {
+/** Search Crossref, optionally only works whose DOI is owned by `prefix` (`10.1145`). */
+export async function searchCrossref(query: PaperQuery, context: SourceContext, prefix?: string): Promise<Paper[]> {
+	const interval = query.doi ? (context.email ? 100 : 200) : (context.email ? 334 : 1_000);
+	context = paced(context, "crossref", interval);
 	const headers = { "User-Agent": userAgent(context.email) };
 	const params = new URLSearchParams();
 	if (context.email) params.set("mailto", context.email);
@@ -83,7 +87,7 @@ async function search(query: PaperQuery, context: SourceContext): Promise<Paper[
 	params.set("query.bibliographic", query.text.replaceAll('"', ""));
 	params.set("rows", String(query.limit));
 	params.set("select", SELECT);
-	const filters: string[] = [];
+	const filters = prefix ? [`prefix:${prefix}`] : [];
 	if (query.after) filters.push(`from-pub-date:${query.after}`);
 	if (query.before) filters.push(`until-pub-date:${dayBefore(query.before)}`);
 	if (filters.length > 0) params.set("filter", filters.join(","));
@@ -100,5 +104,5 @@ export const crossrefSource: PaperSource = {
 	id: "crossref",
 	label: "Crossref",
 	unsupported: query => (query.cites || query.refs ? "no citation hops" : undefined),
-	search,
+	search: searchCrossref,
 };

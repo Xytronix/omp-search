@@ -5,8 +5,6 @@ import {
 	answering,
 	type Call,
 	failure,
-	GATEWAY_KEY,
-	gatewayReply,
 	hanging,
 	isOffered,
 	isolate,
@@ -14,7 +12,6 @@ import {
 	MODELS,
 	modelSearch,
 	search,
-	useGateway,
 } from "./helpers";
 
 isolate();
@@ -30,7 +27,6 @@ interface Case {
 		fetch: FetchImpl,
 		options?: { signal?: AbortSignal; timeoutMs?: number },
 	): Promise<Omit<SearchResponse, "provider">>;
-	setup?(): void;
 	success(call: Call): Response;
 	url: string;
 	empty(call: Call): Response;
@@ -40,23 +36,18 @@ interface Case {
 	secret?: string;
 	/** Status the error carries for an upstream 401; default 401. */
 	errorStatus?: number;
-	/** How a timeout or cancel ends, when the provider answers with what it has. */
 	withoutKey: "refused" | "not offered" | "works";
 }
 
-const markdown = (rows: string) =>
-	`---\nengine: x\n---\n## Organic Results\n\n| Title | Snippet | Date |\n|---|---|---|\n${rows}`;
-
-function vertical(id: string): Case {
+function vertical(id: string, list = "organic_results", link = "link"): Case {
 	return {
 		id,
-		setup: useGateway,
-		run: (fetch, options) => search(id, fetch, options),
-		success: () => gatewayReply({ result: markdown(`| [Result A](${URL_A}) | About A | 2026-12-01 |\n`) }),
+		run: (fetch, options) => search(id, fetch, { ...options, keys: { serpapi: KEY } }),
+		success: () => Response.json({ [list]: [{ title: "Result A", [link]: URL_A, snippet: "About A" }] }),
 		url: URL_A,
-		empty: () => gatewayReply({ result: markdown("") }),
+		empty: () => Response.json({ error: "Google hasn't returned any results for this query." }),
 		emptyStatus: 204,
-		secret: GATEWAY_KEY,
+		secret: KEY,
 		withoutKey: "not offered",
 	};
 }
@@ -73,6 +64,13 @@ const EDGAR_HIT = {
 };
 
 const ENGINE_CASES: Case[] = [
+	{
+		id: "context",
+		run: (fetch, options) => search("context", fetch, { ...options, keys: { context: KEY } }),
+		success: () => Response.json({ results: [{ title: "A", url: URL_A, description: "text" }] }),
+		empty: () => Response.json({ results: [] }), emptyStatus: 204,
+		url: URL_A, secret: KEY, withoutKey: "works",
+	},
 	{
 		id: "sec",
 		run: (fetch, options) => search("sec", fetch, options),
@@ -103,6 +101,35 @@ const ENGINE_CASES: Case[] = [
 		errorStatus: 503,
 		withoutKey: "works",
 	},
+	...(["openalex", "semantic", "europepmc", "crossref", "scholar", "core"] as const).map((id): Case => {
+		const credentials = { openalex: "openalex", semantic: "semantic-scholar", europepmc: "", crossref: "", scholar: "serpapi", core: "core" };
+		const key = credentials[id];
+		const doi = "10.1234/one";
+		const row = { title: "Standalone paper", doi };
+		const reply = (empty: boolean) => {
+			const list = <T>(item: T) => empty ? [] : [item, item];
+			switch (id) {
+				case "openalex": return Response.json({ results: list({ display_name: row.title, doi }) });
+				case "semantic": return Response.json({ data: list({ title: row.title, externalIds: { DOI: doi } }) });
+				case "europepmc": return Response.json({ resultList: { result: list(row) } });
+				case "crossref": return Response.json({ message: { items: list({ DOI: doi, title: [row.title] }) } });
+				case "scholar": return Response.json({ organic_results: list({ title: row.title, link: `https://doi.org/${doi}` }) });
+				case "core": return Response.json({ results: list(row) });
+			}
+		};
+		return {
+			id,
+			run: (fetch, options) => search(id, fetch, {
+				...options, keys: key ? { [key]: KEY } : {}, settings: { "papers.sources": "invalid-for-aggregate" },
+			}),
+			success: () => reply(false),
+			empty: () => reply(true),
+			url: `https://doi.org/${doi}`,
+			secret: key ? KEY : undefined,
+			errorStatus: 503,
+			withoutKey: id === "scholar" ? "not offered" : "works",
+		};
+	}),
 	{
 		id: "serpapi",
 		run: (fetch, options) => search("serpapi", fetch, { ...options, keys: { serpapi: KEY } }),
@@ -113,21 +140,25 @@ const ENGINE_CASES: Case[] = [
 		withoutKey: "not offered",
 	},
 	vertical("serpapi-scholar"),
-	vertical("serpapi-news"),
-	vertical("serpapi-patents"),
+	vertical("serpapi-news", "news_results"),
+	vertical("serpapi-patents", "organic_results", "patent_link"),
 	vertical("serpapi-forums"),
 	{
 		id: "serpapi-transcript",
-		setup: useGateway,
-		run: (fetch, options) => search("serpapi-transcript", fetch, { ...options, query: `https://youtu.be/${VIDEO}` }),
+		run: (fetch, options) =>
+			search("serpapi-transcript", fetch, {
+				...options,
+				keys: { serpapi: KEY },
+				query: `https://youtu.be/${VIDEO}`,
+			}),
 		success: call =>
 			call.url.hostname === "www.youtube.com"
 				? Response.json({ title: "Talk", author_name: "Channel" })
-				: gatewayReply({ total: 1, lines: ["0:00 hello"], chapters: [] }),
+				: Response.json({ transcript: [{ snippet: "hello", start_time_text: "0:00" }] }),
 		url: `https://www.youtube.com/watch?v=${VIDEO}`,
-		empty: () => gatewayReply({ total: 0, lines: [] }),
+		empty: () => Response.json({ transcript: [] }),
 		emptyStatus: 404,
-		secret: GATEWAY_KEY,
+		secret: KEY,
 		withoutKey: "not offered",
 	},
 	{
@@ -187,18 +218,49 @@ const MODEL_CASES: Case[] = Object.keys(MODELS).map(id => ({
 	withoutKey: "refused",
 }));
 
+const academic = {
+	arxiv: { host: "export.arxiv.org" }, openreview: { host: "api2.openreview.net", credential: "openreview" },
+	dblp: { host: "api.dblp.org" }, pubmed: { host: "eutils.ncbi.nlm.nih.gov" }, pmc: { host: "eutils.ncbi.nlm.nih.gov" },
+	biorxiv: { host: "www.ebi.ac.uk" }, medrxiv: { host: "www.ebi.ac.uk" },
+	zenodo: { host: "zenodo.org" }, openaire: { host: "api.openaire.eu" }, doaj: { host: "doaj.org" },
+	hal: { host: "api.archives-ouvertes.fr" }, ssrn: { host: "api.crossref.org" }, ieee: { host: "api.crossref.org" },
+	acm: { host: "api.crossref.org" }, base: { host: "api.base-search.net", credential: "base" },
+	citeseerx: { host: "api.openalex.org" }, iacr: { host: "api.openalex.org" },
+};
+
+for (const [id, source] of Object.entries(academic)) {
+	it(`${id} routes the aggregate and explicit searches to the same index and guards upstream failures`, async () => {
+		if (id === "base") process.env.BASE_NONCOMMERCIAL = "1";
+		const keys = "credential" in source ? { [source.credential]: KEY } : {};
+		for (const provider of [id, "papers"]) {
+			const fetch = answering(({ url, headers }) => Response.json({
+				error: `denied ${url} ${headers.get("authorization") ?? ""}`,
+			}, { status: 403 }));
+			const error = await failure(search(provider, fetch, { keys, settings: { "papers.sources": provider === id ? "core" : id } }));
+			expect(error.message).not.toContain(KEY);
+			expect(fetch.calls.map(call => call.url.hostname)).toEqual([source.host]);
+		}
+	}, 10_000);
+}
+
 const CASES = [...ENGINE_CASES, ...MODEL_CASES];
 
 it("covers every registered provider", () => {
 	const { engines, modelSearches, errors } = load();
 	expect(errors).toEqual([]);
-	expect([...engines.keys(), ...modelSearches.keys()].sort()).toEqual(CASES.map(({ id }) => id).sort());
+	expect([...engines.keys(), ...modelSearches.keys()].sort()).toEqual([...CASES.map(({ id }) => id), ...Object.keys(academic)].sort());
+});
+
+it("keeps the other providers when omp refuses one", () => {
+	const { engines, errors } = load(["gdelt"]);
+	expect(engines.has("gdelt")).toBe(false);
+	expect(engines.has("papers")).toBe(true);
+	expect(errors).toHaveLength(1);
 });
 
 for (const provider of CASES) {
 	describe(provider.id, () => {
 		it("returns the results", async () => {
-			provider.setup?.();
 			const fetch = answering(provider.success);
 			const response = await provider.run(fetch);
 			expect(response.sources.map(source => source.url)).toEqual([provider.url]);
@@ -209,14 +271,12 @@ for (const provider of CASES) {
 		});
 
 		it("reports an empty answer", async () => {
-			provider.setup?.();
 			const run = provider.run(answering(provider.empty));
 			if (provider.emptyStatus) expect((await failure(run)).status).toBe(provider.emptyStatus);
 			else expect((await run).sources).toEqual([]);
 		});
 
 		it("reports a server error without the key or an address", async () => {
-			provider.setup?.();
 			const echo = answering(call =>
 				Response.json({ error: `bad key at ${call.url} ${call.headers.get("authorization")}` }, { status: 401 }),
 			);
@@ -226,7 +286,6 @@ for (const provider of CASES) {
 		});
 
 		it("reports a failed connection without the key or an address", async () => {
-			provider.setup?.();
 			const refused = answering(call => {
 				throw new Error(`Unable to connect to ${call.url} with ${call.headers.get("authorization")}`);
 			});
@@ -235,12 +294,10 @@ for (const provider of CASES) {
 		});
 
 		it("ends at the timeout", async () => {
-			provider.setup?.();
 			expect((await failure(provider.run(hanging, { timeoutMs: 30 }))).name).toBe("TimeoutError");
 		});
 
 		it("ends when cancelled", async () => {
-			provider.setup?.();
 			const controller = new AbortController();
 			const run = failure(provider.run(hanging, { signal: controller.signal }));
 			setTimeout(() => controller.abort(), 10);
@@ -257,7 +314,7 @@ for (const provider of CASES) {
 			expect(await isOffered(provider.id)).toBe(provider.withoutKey === "works");
 			if (provider.withoutKey === "not offered") {
 				await failure(search(provider.id, fetch, provider.id === "serpapi-transcript" ? { query: VIDEO } : {}));
-				expect(fetch.calls.filter(call => call.url.hostname !== "www.youtube.com")).toEqual([]);
+				expect(fetch.calls).toEqual([]);
 				return;
 			}
 			const settings = { "papers.sources": "openalex" };

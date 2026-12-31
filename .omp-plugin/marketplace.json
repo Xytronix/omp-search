@@ -9,8 +9,8 @@
 	"plugins": [
 		{
 			"name": "omp-search",
-			"description": "Search providers for omp: SEC EDGAR, GDELT news, academic papers, SerpApi, Firecrawl Developer Index, own-model search (Mistral, Groq, Moonshot, MiniMax, Venice, Qianfan) and engines on your own MCP gateway",
-			"version": "0.1.0",
+			"description": "Direct web and academic search for omp, with Context.dev, SerpApi, SEC EDGAR, GDELT, Firecrawl Developer Index, model-backed searches and standard MCP tools.",
+			"version": "0.2.0",
 			"source": "./"
 		}
 	]

@@ -1,25 +1,19 @@
-import { userConfigValue } from "./config";
-import { resolveGatewayConfig } from "./gateway/client";
-import { parseGatewaySearchEngines } from "./gateway/engines";
-import { gatewayEngineSearch } from "./gateway/search";
+import { searchContext } from "./providers/context";
 import { type Guard, guardErrors } from "./guard";
 import type { ModelSearchParams, SearchDefinition, SearchHost, SearchRequest } from "./hook";
+import { registerMcpSearch } from "./mcp";
 import { firecrawlKeyIsSelfHosted, searchFirecrawlDeveloper } from "./providers/firecrawl-dev";
 import { searchGdelt } from "./providers/gdelt";
 import { searchGroq } from "./providers/groq";
 import { searchMiniMax } from "./providers/minimax";
 import { searchMistral } from "./providers/mistral";
 import { searchMoonshot } from "./providers/moonshot";
-import { papersIsKeyless, searchPapers } from "./providers/papers/index";
+import { papersIsKeyless, searchPapers, SOURCES } from "./providers/papers/index";
+import { PAPER_SOURCE_IDS, type PaperSourceId } from "./providers/papers/types";
 import { searchQianfan } from "./providers/qianfan";
 import { searchSecEdgar } from "./providers/sec";
 import { searchSerpApi } from "./providers/serpapi";
-import {
-	SERPAPI_VERTICAL_IDS,
-	searchSerpApiGateway,
-	searchSerpApiVertical,
-	searchYouTubeTranscript,
-} from "./providers/serpapi-gateway";
+import { searchSerpApiDirect, SERPAPI_VERTICAL_IDS, type SerpApiDirectId } from "./providers/serpapi-direct";
 import { searchVenice } from "./providers/venice";
 import { SEARCH_LABELS, type SearchResponse } from "./search/types";
 
@@ -28,29 +22,20 @@ type Engine = Omit<SearchDefinition, "label" | "search"> & {
 	search(request: SearchRequest, guard: Guard): Promise<SearchResponse>;
 };
 
-const gatewayConfigured = (): boolean => resolveGatewayConfig() !== null;
+const serpApiCredential = {
+	id: "serpapi",
+	env: "SERPAPI_API_KEY",
+	url: "https://serpapi.com/manage-api-key",
+};
 
-/** Keeps the gateway's address and key out of error messages. */
-function keepGateway(guard: Guard): void {
-	const gateway = resolveGatewayConfig();
-	if (!gateway) return;
-	guard.keep(gateway.endpoint);
-	guard.keep(gateway.apiKey);
-}
-
-/** An engine on the user's own gateway: offered only while one is configured. */
-function gatewayEngine(
-	description: string | undefined,
-	search: (request: SearchRequest) => Promise<SearchResponse>,
-): Engine {
+function serpApiEngine(id: "serpapi" | SerpApiDirectId, description: string): Engine {
 	return {
 		description,
+		credentials: serpApiCredential,
 		keyless: false,
-		isAvailable: gatewayConfigured,
-		search: (request, guard) => {
-			keepGateway(guard);
-			return search(request);
-		},
+		search: (request, guard) => request.withApiKey(key => id === "serpapi"
+			? searchSerpApi(request, guard.keep(key))
+			: searchSerpApiDirect(id, request, guard.keep(key))),
 	};
 }
 
@@ -61,7 +46,51 @@ const VERTICAL_DESCRIPTIONS: Record<(typeof SERPAPI_VERTICAL_IDS)[number], strin
 	"serpapi-forums": "Google's forum results: Reddit, Stack Overflow-style threads, GitHub discussions",
 };
 
+const paperCredentials = [
+	{ id: "openalex", env: "OPENALEX_API_KEY", url: "https://openalex.org/settings/api", optional: true },
+	{ id: "semantic-scholar", env: "SEMANTIC_SCHOLAR_API_KEY", url: "https://www.semanticscholar.org/product/api", optional: true },
+	{ id: "core", env: "CORE_API_KEY", url: "https://core.ac.uk/services/api", optional: true },
+	{ ...serpApiCredential, optional: true },
+	{ id: "openreview", env: "OPENREVIEW_TOKEN", optional: true },
+	{ id: "ncbi", env: "NCBI_API_KEY", optional: true },
+	{ id: "base", env: "BASE_API_KEY", optional: true },
+	{ id: "zenodo", env: "ZENODO_TOKEN", optional: true },
+	{ id: "openaire", env: "OPENAIRE_TOKEN", optional: true },
+];
+
+function paperEngine(id?: PaperSourceId): Engine {
+	const source = id && SOURCES[id];
+	return {
+		label: source?.label,
+		description: source ? `Academic papers from ${source.label}` :
+			"Scholarly papers merged from several indexes; doi:<doi>, cites:<id> and refs:<id> look up one work and its citations",
+		credentials: source ? paperCredentials.filter(key => key.id === source.keyProvider)
+			.map(key => ({ ...key, optional: !source.requiresKey })) : paperCredentials,
+		keyless: context => source
+			? !source.requiresKey && (!source.keyProvider || !context.apiKeys.has(source.keyProvider))
+			: papersIsKeyless(context.settings, context.apiKeys),
+		isAvailable: () => id !== "base" || process.env.BASE_NONCOMMERCIAL === "1",
+		search: async (request, guard) => {
+			const response = await searchPapers(request, {
+				settings: id ? { ...request.settings, "papers.sources": id } : request.settings,
+				apiKeys: request.apiKeys,
+				withApiKey: (keyId, run) => request.withApiKey(key => run(guard.keep(key)), keyId),
+			});
+			return { ...response, answer: response.answer && guard.clean(response.answer) };
+		},
+	};
+}
+
 const ENGINES: Readonly<Record<string, Engine>> = {
+	context: {
+		label: "Context.dev",
+		description: "Search the web with Context.dev",
+		credentials: { env: "CONTEXT_DEV_API_KEY", url: "https://www.context.dev/dashboard/api-keys", optional: true },
+		keyless: context => !context.hasApiKey,
+		search: (request, guard) => request.hasApiKey
+			? request.withApiKey(key => searchContext(request, guard.keep(key)))
+			: searchContext(request),
+	},
 	sec: {
 		description: "Full text of SEC EDGAR filings since 2001",
 		keyless: true,
@@ -72,55 +101,13 @@ const ENGINES: Readonly<Record<string, Engine>> = {
 		keyless: true,
 		search: request => searchGdelt(request),
 	},
-	papers: {
-		description:
-			"Scholarly papers merged from several indexes; doi:<doi>, cites:<id> and refs:<id> look up one work and its citations",
-		credentials: [
-			{ id: "openalex", env: "OPENALEX_API_KEY", url: "https://openalex.org/settings/api", optional: true },
-			{
-				id: "semantic-scholar",
-				env: "SEMANTIC_SCHOLAR_API_KEY",
-				url: "https://www.semanticscholar.org/product/api",
-				optional: true,
-			},
-			{ id: "core", env: "CORE_API_KEY", url: "https://core.ac.uk/services/api", optional: true },
-		],
-		keyless: context => papersIsKeyless(context.settings, context.apiKeys),
-		search: async (request, guard) => {
-			keepGateway(guard);
-			const response = await searchPapers(request, {
-				settings: request.settings,
-				apiKey: async id =>
-					request.apiKeys.has(id) ? request.withApiKey(async key => guard.keep(key), id) : undefined,
-			});
-			// The answer lists each index's failure, whose text comes from outside.
-			return { ...response, answer: response.answer && guard.clean(response.answer) };
-		},
-	},
-	serpapi: {
-		description: "Google results with answer box and related questions",
-		credentials: {
-			env: "SERPAPI_API_KEY",
-			url: "https://serpapi.com/manage-api-key",
-			optional: true,
-		},
-		keyless: false,
-		isAvailable: context => context.hasApiKey || gatewayConfigured(),
-		search: (request, guard) => {
-			if (request.hasApiKey) return request.withApiKey(key => searchSerpApi(request, guard.keep(key)));
-			keepGateway(guard);
-			return searchSerpApiGateway(request);
-		},
-	},
-	...Object.fromEntries(
-		SERPAPI_VERTICAL_IDS.map(id => [
-			id,
-			gatewayEngine(VERTICAL_DESCRIPTIONS[id], request => searchSerpApiVertical(id, request)),
-		]),
-	),
-	"serpapi-transcript": gatewayEngine(
+	papers: paperEngine(),
+	...Object.fromEntries(PAPER_SOURCE_IDS.map(id => [id, paperEngine(id)])),
+	serpapi: serpApiEngine("serpapi", "Google results with answer box and related questions"),
+	...Object.fromEntries(SERPAPI_VERTICAL_IDS.map(id => [id, serpApiEngine(id, VERTICAL_DESCRIPTIONS[id])])),
+	"serpapi-transcript": serpApiEngine(
+		"serpapi-transcript",
 		"Timestamped transcript of the YouTube video the query names (URL or video id)",
-		searchYouTubeTranscript,
 	),
 	"firecrawl-dev": {
 		description:
@@ -177,16 +164,7 @@ export function registerProviders(host: SearchHost): void {
 	};
 	for (const [id, engine] of Object.entries(ENGINES)) attempt(id, () => registerEngine(host, id, engine));
 
-	const { engines, problems } = parseGatewaySearchEngines(userConfigValue("providers.gatewaySearch"));
-	for (const problem of problems) host.logger.error(`omp-search: ${problem}`);
-	for (const engine of engines) {
-		attempt(engine.id, () =>
-			registerEngine(host, engine.id, {
-				...gatewayEngine(engine.description, gatewayEngineSearch(engine)),
-				label: engine.label,
-			}),
-		);
-	}
+	attempt("providers.mcpSearch", () => registerMcpSearch(host));
 
 	for (const [provider, id, search] of MODEL_SEARCHES) {
 		attempt(provider, () =>

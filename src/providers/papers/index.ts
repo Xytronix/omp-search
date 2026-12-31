@@ -2,8 +2,7 @@
  * Academic papers search provider.
  *
  * Fans one query out to the scholarly indexes in parallel (OpenAlex,
- * Semantic Scholar, Europe PMC, Crossref, Google Scholar via the Bifrost
- * gateway, and CORE by default), merges the answers into
+ * Semantic Scholar, Europe PMC, Crossref, Google Scholar and CORE by default), merges the answers into
  * one record per work (DOI, arXiv id, or normalized title + year), and ranks
  * by how many indexes agree. Each index failing, timing out, or not
  * supporting the query shape becomes a note in the answer, never a failed
@@ -21,7 +20,7 @@
  * Configuration: `papers.sources` / `PAPERS_SOURCES`, `papers.email` /
  * `PAPERS_EMAIL`, optional `openalex` (`OPENALEX_API_KEY`),
  * `semantic-scholar` (`SEMANTIC_SCHOLAR_API_KEY`) and `core`
- * (`CORE_API_KEY`) credentials; Google Scholar rides the Bifrost gateway.
+ * (`CORE_API_KEY`) credentials; Google Scholar uses SerpApi directly.
  */
 import { $env } from "@oh-my-pi/pi-utils";
 import { LRUCache } from "@oh-my-pi/pi-utils/lru";
@@ -43,8 +42,14 @@ import { type MergedPaper, mergePapers } from "./merge";
 import { openAlexSource } from "./openalex";
 import { googleScholarSource } from "./scholar";
 import { semanticScholarSource } from "./semantic";
+import { preprintsSources } from "./preprints";
+import { medicalSources } from "./medical";
+import { repositoriesSources } from "./repositories";
+import { publishersSources } from "./publishers";
+import { archiveSources } from "./openalex";
 import { enrichWithUnpaywall } from "./unpaywall";
 import {
+	DEFAULT_PAPER_SOURCES,
 	normalizeDoi,
 	PAPER_SOURCE_IDS,
 	type Paper,
@@ -54,14 +59,9 @@ import {
 	parseWorkRef,
 } from "./types";
 
-const SOURCES: Record<PaperSourceId, PaperSource> = {
-	openalex: openAlexSource,
-	semantic: semanticScholarSource,
-	europepmc: europePmcSource,
-	crossref: crossrefSource,
-	scholar: googleScholarSource,
-	core: coreSource,
-};
+const adapters = [openAlexSource, semanticScholarSource, europePmcSource, crossrefSource, googleScholarSource, coreSource,
+	...preprintsSources, ...medicalSources, ...repositoriesSources, ...publishersSources, ...archiveSources];
+export const SOURCES = Object.fromEntries(adapters.map(source => [source.id, source])) as Record<PaperSourceId, PaperSource>;
 
 const DEFAULT_NUM_RESULTS = 12;
 const MAX_NUM_RESULTS = 40;
@@ -104,8 +104,8 @@ const DIRECTIVE = /^(doi|cites|refs):(.+)$/i;
 interface PapersSearchOptions {
 	/** The plugin's settings, which win over omp's config file and the environment. */
 	settings?: Readonly<Record<string, unknown>>;
-	/** Key stored or set for a credential id; `undefined` when there is none. */
-	apiKey?(credentialId: string): Promise<string | undefined>;
+	apiKeys?: ReadonlySet<string>;
+	withApiKey?<T>(credentialId: string, run: (key: string) => Promise<T>): Promise<T>;
 	deadlines?: Partial<FanOutDeadlines>;
 }
 
@@ -129,7 +129,7 @@ function settingValue(
  */
 function configuredSources(settings?: Readonly<Record<string, unknown>>): PaperSourceId[] {
 	const value = settingValue("papers.sources", settings);
-	if (!value) return [...PAPER_SOURCE_IDS];
+	if (!value) return [...DEFAULT_PAPER_SOURCES];
 	const ids = [
 		...new Set(
 			value
@@ -212,7 +212,7 @@ function toSource({ paper, sources }: MergedPaper): SearchSource | undefined {
 		paper.citations !== undefined ? `${paper.citations} citations` : undefined,
 		paper.venue,
 		paper.arxiv && paper.doi ? `arXiv:${paper.arxiv}` : undefined,
-		paper.pdfUrl ? `PDF: ${paper.pdfUrl}` : undefined,
+		paper.pdfUrl ? `PDF: ${paper.pdfUrl}` : paper.oaUrl ? `Open access: ${paper.oaUrl}` : undefined,
 	].filter(Boolean);
 	const abstract =
 		paper.abstract && paper.abstract.length > MAX_SNIPPET_ABSTRACT_CHARS
@@ -248,15 +248,20 @@ export async function searchPapers(params: SearchParams, options: PapersSearchOp
 	const sourceIds = configuredSources(options.settings);
 	const email = settingValue("papers.email", options.settings);
 
-	const key = JSON.stringify([sourceIds, email ?? "", { ...query, text: query.text.toLowerCase() }]);
-	const cached = cache.get(key);
+	// Do not cache permissioned sources across credential, account or licence changes.
+	const key = sourceIds.some(id => SOURCES[id].requiresKey) ? undefined : JSON.stringify([
+		sourceIds, email ?? "", sourceIds.includes("scholar") && options.apiKeys?.has("serpapi"),
+		{ ...query, text: query.text.toLowerCase() },
+	]);
+	const cached = key && cache.get(key);
 	if (cached) return { ...cached, answer: `${cached.answer} (cached)` };
 
 	const notes: string[] = [];
 	const runnable: PaperSource[] = [];
 	for (const id of sourceIds) {
 		const source = SOURCES[id];
-		const reason = source.unsupported(query);
+		const reason = source.requiresKey && source.keyProvider && !options.apiKeys?.has(source.keyProvider)
+			? `missing ${source.keyProvider} credential` : source.unsupported(query, options.apiKeys, email);
 		if (reason) notes.push(`${source.label} skipped: ${reason}`);
 		else runnable.push(source);
 	}
@@ -270,8 +275,9 @@ export async function searchPapers(params: SearchParams, options: PapersSearchOp
 	const started = performance.now();
 	const { results, failures } = await fanOutWithDeadlines(
 		runnable.map((source, index) => async (signal: AbortSignal) => {
-			const apiKey = source.keyProvider ? await options.apiKey?.(source.keyProvider) : undefined;
-			const papers = await source.search(query, { fetch: fetchImpl, signal, email, apiKey });
+			const run = (apiKey?: string) => source.search(query, { fetch: fetchImpl, signal, email, apiKey });
+			const id = source.keyProvider;
+			const papers = id && options.apiKeys?.has(id) && options.withApiKey ? await options.withApiKey(id, run) : await run();
 			elapsed[index] = performance.now() - started;
 			return papers;
 		}),
@@ -312,7 +318,7 @@ export async function searchPapers(params: SearchParams, options: PapersSearchOp
 	}
 	const sources = merged.flatMap(entry => toSource(entry) ?? []).slice(0, numResults);
 	const response: SearchResponse = { provider: "papers", sources, answer };
-	cache.set(key, response);
+	if (key) cache.set(key, response);
 	return response;
 }
 
@@ -331,7 +337,7 @@ export function papersIsKeyless(settings: Readonly<Record<string, unknown>>, api
 		return false;
 	}
 	return ids.some(id => {
-		const { keyProvider } = SOURCES[id];
-		return !keyProvider || !apiKeys.has(keyProvider);
+		const { keyProvider, requiresKey } = SOURCES[id];
+		return !requiresKey && (!keyProvider || !apiKeys.has(keyProvider));
 	});
 }
