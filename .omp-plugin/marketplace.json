@@ -1,0 +1,17 @@
+{
+	"name": "omp-search",
+	"owner": {
+		"name": "Xytronix"
+	},
+	"metadata": {
+		"description": "Search providers for omp"
+	},
+	"plugins": [
+		{
+			"name": "omp-search",
+			"description": "Search providers for omp: SEC EDGAR, GDELT news, academic papers, SerpApi, Firecrawl Developer Index, own-model search (Mistral, Groq, Moonshot, MiniMax, Venice, Qianfan) and engines on your own MCP gateway",
+			"version": "0.1.0",
+			"source": "./"
+		}
+	]
+}

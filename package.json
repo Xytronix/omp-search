@@ -1,0 +1,49 @@
+{
+	"name": "omp-search",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"description": "Search providers for omp: SEC EDGAR, GDELT news, academic papers, SerpApi, Firecrawl Developer Index, own-model search (Mistral, Groq, Moonshot, MiniMax, Venice, Qianfan) and engines on your own MCP gateway.",
+	"keywords": [
+		"omp",
+		"omp-extension",
+		"web-search"
+	],
+	"license": "MIT",
+	"homepage": "https://github.com/Xytronix/omp-search",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/Xytronix/omp-search.git"
+	},
+	"omp": {
+		"extensions": [
+			"./src/index.ts"
+		],
+		"settings": {
+			"papers.sources": {
+				"type": "string",
+				"description": "Indexes the papers provider asks, comma-separated, in ranking order: openalex, semantic, europepmc, crossref, scholar, core. Empty: PAPERS_SOURCES, else all six"
+			},
+			"papers.email": {
+				"type": "string",
+				"description": "Your contact address, sent to the paper indexes; also turns on Unpaywall lookups for free copies. Empty: PAPERS_EMAIL, else none is sent"
+			}
+		}
+	},
+	"scripts": {
+		"check": "tsc --noEmit -p tsconfig.json",
+		"test": "bun test"
+	},
+	"peerDependencies": {
+		"@oh-my-pi/pi-ai": ">=19.9.1-xy.1",
+		"@oh-my-pi/pi-coding-agent": ">=19.9.1-xy.1",
+		"@oh-my-pi/pi-utils": ">=19.9.1-xy.1"
+	},
+	"devDependencies": {
+		"@oh-my-pi/pi-ai": "19.9.0",
+		"@oh-my-pi/pi-coding-agent": "19.9.0",
+		"@oh-my-pi/pi-utils": "19.9.0",
+		"@types/bun": "^1.4.5",
+		"typescript": "^7.0.2"
+	}
+}
