@@ -9,8 +9,8 @@
 	"plugins": [
 		{
 			"name": "omp-search",
-			"description": "Direct web and academic search for omp, with Context.dev, SerpApi, SEC EDGAR, GDELT, Firecrawl Developer Index, model-backed searches and standard MCP tools.",
-			"version": "0.2.0",
+			"description": "Web and academic search for omp, including Context7, Treg free search, SerpApi, SEC EDGAR, GDELT, Firecrawl Developer Index, custom MCP sources, reranking and structured lookups.",
+			"version": "0.3.0",
 			"source": "./"
 		}
 	]

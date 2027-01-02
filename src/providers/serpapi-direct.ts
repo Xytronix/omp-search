@@ -70,7 +70,7 @@ const UNDATED_SYNTAX: QuerySyntax = { ...GOOGLE_QUERY_SYNTAX, dateRange: false }
 const PATENT_MIN_NUM = 10;
 
 /** The query's inclusive lower date bound: the later of `after:` and the recency window. */
-function startDate(parsed: StructuredQuery, params: SearchParams): string | undefined {
+export function startDate(parsed: StructuredQuery, params: SearchParams): string | undefined {
 	const window = params.recency && recencyAfterDate(params.recency);
 	if (!window || !parsed.after) return window || parsed.after;
 	return parsed.after > window ? parsed.after : window;
@@ -308,7 +308,7 @@ function scholarSource(entry: Entry): SearchSource | undefined {
  * of its own, only a `highlight` and `stories`. Every group's lead article
  * comes first, so one large group cannot use up the limit.
  */
-function newsEntries(data: Entry): Entry[] {
+export function newsEntries(data: Entry): Entry[] {
 	const leads: Entry[] = [];
 	const others: Entry[] = [];
 	for (const entry of serpApiRecords(data.news_results)) {
@@ -374,7 +374,7 @@ function forumSource(entry: Entry): SearchSource | undefined {
 
 const organicEntries = (data: Entry): Entry[] => serpApiRecords(data.organic_results);
 
-const NEWS_FIELDS = "title,link,snippet,source.{name,authors},iso_date,date";
+export const NEWS_FIELDS = "title,link,snippet,source.{name,authors},iso_date,date";
 
 const VERTICALS: Record<SerpApiVerticalId, Vertical> = {
 	"serpapi-scholar": {

@@ -1,5 +1,6 @@
 /** Every provider against made-up servers: success, empty, error, timeout, cancel and missing credentials. */
 import { describe, expect, it } from "bun:test";
+import { TREG_SEARCH_IDS } from "../src/providers/treg";
 import type { FetchImpl, SearchResponse } from "../src/search/types";
 import {
 	answering,
@@ -65,11 +66,15 @@ const EDGAR_HIT = {
 
 const ENGINE_CASES: Case[] = [
 	{
-		id: "context",
-		run: (fetch, options) => search("context", fetch, { ...options, keys: { context: KEY } }),
-		success: () => Response.json({ results: [{ title: "A", url: URL_A, description: "text" }] }),
-		empty: () => Response.json({ results: [] }), emptyStatus: 204,
-		url: URL_A, secret: KEY, withoutKey: "works",
+		id: "context7",
+		run: (fetch, options) =>
+			search("context7", fetch, { ...options, keys: { context7: KEY }, query: "/owner/repo how to start" }),
+		success: () => Response.json({ codeSnippets: [], infoSnippets: [{ pageId: URL_A, content: "text", rank: 1 }] }),
+		empty: () => Response.json({ codeSnippets: [], infoSnippets: [] }),
+		emptyStatus: 204,
+		url: URL_A,
+		secret: KEY,
+		withoutKey: "not offered",
 	},
 	{
 		id: "sec",
@@ -248,7 +253,9 @@ const CASES = [...ENGINE_CASES, ...MODEL_CASES];
 it("covers every registered provider", () => {
 	const { engines, modelSearches, errors } = load();
 	expect(errors).toEqual([]);
-	expect([...engines.keys(), ...modelSearches.keys()].sort()).toEqual([...CASES.map(({ id }) => id), ...Object.keys(academic)].sort());
+	// Treg's searches ask its catalog first; `treg.test.ts` covers them.
+	const covered = [...CASES.map(({ id }) => id), ...Object.keys(academic), ...TREG_SEARCH_IDS];
+	expect([...engines.keys(), ...modelSearches.keys()].sort()).toEqual(covered.sort());
 });
 
 it("keeps the other providers when omp refuses one", () => {

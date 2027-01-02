@@ -1,6 +1,7 @@
 /**
  * The parts of omp's extension API this extension registers with, written out
- * here because the published omp packages do not declare `registerSearchProvider` yet.
+ * here because the published omp packages do not declare `registerSearchProvider`.
+ * `./stock` implements the same interface for an omp without it.
  */
 import type { SearchParams, SearchResponse } from "./search/types";
 import type { ApiKeyResolver } from "@oh-my-pi/pi-ai/auth-retry";
@@ -16,7 +17,7 @@ interface SearchCredential {
 	optional?: boolean;
 }
 
-interface SearchContext {
+export interface SearchContext {
 	settings: Readonly<Record<string, unknown>>;
 	/** Whether any key was found. */
 	hasApiKey: boolean;
@@ -64,4 +65,16 @@ export interface SearchHost {
 		config: { rules: { "web-search": "extension" }; webSearch(params: ModelSearchParams): Promise<SearchResponse> },
 	): void;
 	logger: { error(message: string): void };
+	/**
+	 * Orders the merged results of omp's own `web_search` before they are cut to the limit. Returns 0-based
+	 * indices into `sources`, best first, all or some of them; an empty list keeps the order. Absent on an
+	 * omp without this hook.
+	 */
+	registerSearchReranker?(
+		rerank: (request: {
+			query: string;
+			sources: readonly { title: string; url: string; snippet?: string }[];
+			signal: AbortSignal;
+		}) => Promise<number[]>,
+	): void;
 }

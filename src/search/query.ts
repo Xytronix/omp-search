@@ -713,7 +713,7 @@ const RELATIVE_UNIT_SECONDS: Record<string, number> = {
 };
 
 /** Best-effort publish time (ms epoch) of a source from `ageSeconds`, ISO, or relative dates. */
-function sourceTime(source: SearchSource): number | undefined {
+export function sourceTime(source: SearchSource): number | undefined {
 	if (typeof source.ageSeconds === "number" && Number.isFinite(source.ageSeconds)) {
 		return Date.now() - source.ageSeconds * 1000;
 	}

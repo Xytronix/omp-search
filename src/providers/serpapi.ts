@@ -64,6 +64,16 @@ export interface SerpApiRequest {
 		| "google_news"
 		| "google_patents"
 		| "google_forums"
+		| "google_maps"
+		| "google_maps_reviews"
+		| "google_shopping"
+		| "google_flights"
+		| "google_hotels"
+		| "google_images"
+		| "google_jobs"
+		| "google_events"
+		| "google_trends"
+		| "amazon"
 		| "youtube_video_transcript";
 	query: SerpApiQuery;
 	/** SerpApi `json_restrictor`: comma-separated fields to keep in the reply. */

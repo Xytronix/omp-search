@@ -7,6 +7,7 @@ import type { ModelSearchParams, SearchDefinition, SearchHost, SearchRequest } f
 import { clearPapersCache } from "../src/providers/papers/index";
 import { resetGdeltRequestSlotsForTests } from "../src/providers/gdelt";
 import { resetPaperSlotsForTests } from "../src/providers/papers/http";
+import { resetTregForTests } from "../src/providers/treg";
 import { resetOpenAireAllowanceForTests } from "../src/providers/papers/repositories";
 import { registerProviders } from "../src/register";
 import { parseSearchQuery } from "../src/search/query";
@@ -35,6 +36,7 @@ export function isolate(): { writeConfig(yaml: string): void } {
 		clearPapersCache();
 		resetGdeltRequestSlotsForTests();
 		resetPaperSlotsForTests();
+		resetTregForTests();
 		resetOpenAireAllowanceForTests();
 	});
 	afterEach(() => fs.rmSync(path.join(dir, "config.yml"), { force: true }));

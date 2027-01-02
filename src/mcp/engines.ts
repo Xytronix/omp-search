@@ -85,7 +85,7 @@ export function envValue(name: string): string | undefined {
 	return typeof value === "string" && value.trim() ? value : undefined;
 }
 
-function isLoopback(hostname: string): boolean {
+export function isLoopback(hostname: string): boolean {
 	return hostname === "localhost" || hostname === "[::1]" || /^127(?:\.\d+){3}$/.test(hostname);
 }
 
@@ -124,7 +124,7 @@ function parseReferences(raw: unknown, where: string, kind: "header" | "env", pr
 	return references;
 }
 
-function parseHttpServer(raw: Record<string, unknown>, where: string, problems: string[]): McpServer | undefined {
+export function parseHttpServer(raw: Record<string, unknown>, where: string, problems: string[]): McpServer | undefined {
 	if (raw.env !== undefined) problems.push(`${where}.env applies to a server started by command only`);
 	const headers = parseReferences(raw.headers, `${where}.headers`, "header", problems);
 	let url: URL | undefined;

@@ -31,7 +31,7 @@ export function isServerReady(server: McpServer): boolean {
 }
 
 /** Values for the server's headers or variables, each remembered by the guard. */
-function resolveReferences(server: McpServer, guard: Guard): Record<string, string> {
+export function resolveReferences(server: McpServer, guard: Guard): Record<string, string> {
 	return Object.fromEntries(
 		references(server).map(({ name, variable, scheme }) => {
 			let value = envValue(variable);

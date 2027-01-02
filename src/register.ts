@@ -1,4 +1,5 @@
-import { searchContext } from "./providers/context";
+import { registerCombinedSearch } from "./combined";
+import { searchContext7 } from "./providers/context7";
 import { type Guard, guardErrors } from "./guard";
 import type { ModelSearchParams, SearchDefinition, SearchHost, SearchRequest } from "./hook";
 import { registerMcpSearch } from "./mcp";
@@ -14,7 +15,9 @@ import { searchQianfan } from "./providers/qianfan";
 import { searchSecEdgar } from "./providers/sec";
 import { searchSerpApi } from "./providers/serpapi";
 import { searchSerpApiDirect, SERPAPI_VERTICAL_IDS, type SerpApiDirectId } from "./providers/serpapi-direct";
+import { searchTreg, TREG_SEARCH_IDS, TREG_SEARCHES, type TregSearchId } from "./providers/treg";
 import { searchVenice } from "./providers/venice";
+import { registerReranker, type Reranker } from "./rerank";
 import { SEARCH_LABELS, type SearchResponse } from "./search/types";
 
 type Engine = Omit<SearchDefinition, "label" | "search"> & {
@@ -22,7 +25,7 @@ type Engine = Omit<SearchDefinition, "label" | "search"> & {
 	search(request: SearchRequest, guard: Guard): Promise<SearchResponse>;
 };
 
-const serpApiCredential = {
+export const serpApiCredential = {
 	id: "serpapi",
 	env: "SERPAPI_API_KEY",
 	url: "https://serpapi.com/manage-api-key",
@@ -81,15 +84,25 @@ function paperEngine(id?: PaperSourceId): Engine {
 	};
 }
 
+/** One token serves every Treg search. */
+const tregCredential = { id: "treg", env: "TREG_TOKEN", url: "https://treg.to" };
+
+function tregEngine(id: TregSearchId): Engine {
+	return {
+		description: TREG_SEARCHES[id].description,
+		credentials: tregCredential,
+		keyless: false,
+		search: (request, guard) => request.withApiKey(key => searchTreg(id, request, guard.keep(key))),
+	};
+}
+
 const ENGINES: Readonly<Record<string, Engine>> = {
-	context: {
-		label: "Context.dev",
-		description: "Search the web with Context.dev",
-		credentials: { env: "CONTEXT_DEV_API_KEY", url: "https://www.context.dev/dashboard/api-keys", optional: true },
-		keyless: context => !context.hasApiKey,
-		search: (request, guard) => request.hasApiKey
-			? request.withApiKey(key => searchContext(request, guard.keep(key)))
-			: searchContext(request),
+	context7: {
+		description:
+			"Library documentation and code examples from Context7; start the query with a library name or /owner/repo[/version] ID, then the question",
+		credentials: { env: "CONTEXT7_API_KEY", url: "https://context7.com/dashboard" },
+		keyless: false,
+		search: (request, guard) => request.withApiKey(key => searchContext7(request, guard.keep(key))),
 	},
 	sec: {
 		description: "Full text of SEC EDGAR filings since 2001",
@@ -109,6 +122,7 @@ const ENGINES: Readonly<Record<string, Engine>> = {
 		"serpapi-transcript",
 		"Timestamped transcript of the YouTube video the query names (URL or video id)",
 	),
+	...Object.fromEntries(TREG_SEARCH_IDS.map(id => [id, tregEngine(id)])),
 	"firecrawl-dev": {
 		description:
 			"GitHub issues, merged pull requests, READMEs and curated docs, for error messages and library questions",
@@ -162,9 +176,24 @@ export function registerProviders(host: SearchHost): void {
 			);
 		}
 	};
-	for (const [id, engine] of Object.entries(ENGINES)) attempt(id, () => registerEngine(host, id, engine));
+	const engines = new Map<string, SearchDefinition>();
+	const recorder: SearchHost = {
+		registerSearchProvider: (id, definition) => {
+			host.registerSearchProvider(id, definition);
+			engines.set(id, definition);
+		},
+		registerProvider: (name, config) => host.registerProvider(name, config),
+		logger: host.logger,
+	};
+	for (const [id, engine] of Object.entries(ENGINES)) attempt(id, () => registerEngine(recorder, id, engine));
 
-	attempt("providers.mcpSearch", () => registerMcpSearch(host));
+	attempt("providers.mcpSearch", () => registerMcpSearch(recorder));
+
+	let rerank: Reranker | undefined;
+	attempt("searchRerank", () => {
+		rerank = registerReranker(host);
+	});
+	attempt("combined", () => registerCombinedSearch(host, engines, rerank));
 
 	for (const [provider, id, search] of MODEL_SEARCHES) {
 		attempt(provider, () =>
