@@ -16,6 +16,7 @@ An [omp](https://github.com/can1357/oh-my-pi) extension that adds web search pro
 | `serpapi-transcript` | Timestamped transcript of a YouTube video (give its URL or id) | a SerpApi key |
 | your own names | Custom search tools | a standard MCP server |
 | `treg` and the `treg-…` names below | Web, news, papers, X and other sites, on Treg's daily free calls only | a Treg token |
+| `treg-paid` and the `treg-paid-…` names | The same searches as paid Treg calls, up to a daily limit | a Treg token and `tregPaid.dailyUsd` |
 | `combined` | Several of these at once, merged into one list | `combine.sources` |
 
 It also lets these model providers search with their own models, on the key you already use for them: Mistral, Groq (GPT-OSS models), Moonshot, MiniMax (Token Plan), Venice and Qianfan. Some of them charge for each search.
@@ -117,7 +118,7 @@ Set keys as environment variables. With the `registerSearchProvider` API you can
 | `ZENODO_TOKEN` | `zenodo` | Optional bearer token |
 | `OPENAIRE_TOKEN` | `openaire` | Optional short-lived token; anonymous limit 60 requests per hour |
 | `BASE_API_KEY` | `base` | Approved non-commercial use only. Also set `BASE_NONCOMMERCIAL=1`. |
-| `TREG_TOKEN` | `treg` | All `treg` providers. Use a team token or dashboard API key, which names its team. |
+| `TREG_TOKEN` | `treg` | All `treg` and `treg-paid` providers. Use a team token or dashboard API key, which names its team. |
 
 | Setting | Variable | Meaning |
 |---|---|---|
@@ -157,6 +158,24 @@ With a SerpApi key, `papers` can use paid Google Scholar searches by default. To
 [Treg](https://treg.to) resells many search APIs and gives accounts a daily number of free calls. These providers use only those: `treg`, `treg-news`, `treg-publications`, `treg-google`, `treg-google-news`, `treg-scholar`, `treg-patents`, `treg-bing`, `treg-yahoo`, `treg-x`, `treg-reddit`, `treg-linkedin`, `treg-bluesky`, `treg-youtube`, `treg-tiktok`, `treg-hackernews` and `treg-github`.
 
 The APIs behind them are paid ones; Treg or a sponsor covers the call. Every request names one fixed tool with Treg's `:free` variant, which Treg refuses rather than charges. Before a search, the extension checks Treg's public catalog that the tool is still free. When the free calls are used up, the search fails; it never continues on a paid call. Should Treg ever report a charge, all Treg searches stop until omp restarts. Treg sets the number of free calls and can change it.
+
+### Treg's paid calls
+
+Paid searches are off until you set a daily limit in your **user** `config.yml` and restart omp. A project's config cannot turn them on.
+
+```yaml
+tregPaid:
+  dailyUsd: 0.50   # most to spend per UTC day, 0.001 to 100
+  callUsd: 0.01    # most one search may cost, 0.0001 to 1; this is the default
+```
+
+Each free search then has a paid counterpart with a name of its own: `treg-paid` for `treg`, `treg-paid-x` for `treg-x`, and so on. The extension never turns a free search into a paid one: a paid provider runs only when it is named. With the `registerSearchProvider` API, naming it in `modelRoles.web` or `retry.fallbackChains.web` counts too, so leave it out of those unless you want paid searches there. omp does not ask before each paid search. Paid providers cannot be listed in `combine.sources`.
+
+- **Cost:** each result shows what the search cost and how much is counted today. Treg can charge for a search that finds nothing.
+- **Limits:** before a search is sent, its highest price is set aside from the daily limit, and Treg is told to refuse anything dearer. All omp sessions that share your omp folder share the limit. Other computers and other programs that use your Treg account do not count; set a spending limit at Treg for those.
+- **Unknown cost:** after a timeout or a lost connection, the search may still have been charged, so its highest price stays counted. A paid search is not repeated.
+
+Lowering a limit or removing `tregPaid` takes effect at the next search. The record is `omp-search-treg-spend.db` in your omp folder; it holds dates and amounts, not queries. Deleting it resets today's count.
 
 ### Combined search
 

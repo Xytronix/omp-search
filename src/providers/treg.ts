@@ -27,8 +27,8 @@ import { clampNumResults, dateToAgeSeconds, keywordQuery, readLimitedText, withH
 import { asRecord, httpUrl, pushUnique } from "../search/values";
 import { startDate } from "./serpapi-direct";
 
-const BASE_URL = "https://treg.to";
-const MAX_BODY_BYTES = 2 * 1024 * 1024;
+export const TREG_URL = "https://treg.to";
+export const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const DEFAULT_RESULTS = 10;
 /** A larger page can cost more than a free call covers. */
 const MAX_RESULTS = 20;
@@ -333,7 +333,7 @@ function get(value: unknown, path: readonly string[]): unknown {
 async function confirmFree({ id, label, fetch, signal }: Client, endpoint: string): Promise<void> {
 	const since = freeSince.get(endpoint);
 	if (since !== undefined && Date.now() - since < FREE_CHECK_MS) return;
-	const response = await fetch(`${BASE_URL}/catalog/endpoints/${endpoint}`, {
+	const response = await fetch(`${TREG_URL}/catalog/endpoints/${endpoint}`, {
 		headers: { Accept: "application/json" },
 		redirect: "manual",
 		signal,
@@ -363,10 +363,15 @@ function quotaError(id: string, label: string, scope: unknown, retryAfter: strin
 	);
 }
 
+/** The error code of a refusal, when it is one that can be shown. */
+export function tregErrorCode(detail: Row | null): string | undefined {
+	return typeof detail?.error === "string" && /^[a-z_]{1,60}$/.test(detail.error) ? detail.error : undefined;
+}
+
 function callError({ id, label }: Client, response: Response, detail: Row | null): SearchProviderError {
 	const { status } = response;
 	const fail = (message: string, as = status) => new SearchProviderError(id, `${label}: ${message}`, as);
-	const code = typeof detail?.error === "string" && /^[a-z_]{1,60}$/.test(detail.error) ? detail.error : undefined;
+	const code = tregErrorCode(detail);
 	switch (code) {
 		case "sponsored_not_offered":
 		case "sponsored_unsupported":
@@ -401,7 +406,7 @@ async function call(client: Client, endpoint: string, body: Row, token: string):
 	for (let retried = false; ; retried = true) {
 		// Another search may have tripped the stop while we awaited the catalog or a free slot.
 		if (charged) throw chargeError(id, client.label);
-		const response = await fetch(`${BASE_URL}/call/${endpoint}:free`, {
+		const response = await fetch(`${TREG_URL}/call/${endpoint}:free`, {
 			method: "POST",
 			headers: { Accept: "application/json", "Content-Type": "application/json", "X-Treg-Token": token },
 			body: JSON.stringify(body),
@@ -421,29 +426,76 @@ async function call(client: Client, endpoint: string, body: Row, token: string):
 	}
 }
 
-/** Runs one of {@link TREG_SEARCHES} on the token's free calls. */
-export async function searchTreg(id: TregSearchId, params: SearchParams, token: string): Promise<SearchResponse> {
-	const label = SEARCH_LABELS[id]!;
-	if (charged) throw chargeError(id, label);
+interface TregRequest {
+	search: TregSearch;
+	parsed: StructuredQuery;
+	body: Row;
+	limit: number;
+	/** Start of the requested period. */
+	oldest?: number;
+}
+
+/** What to send for a search; `provider` is the name the user searches under. */
+export function buildTregRequest(provider: string, id: TregSearchId, params: SearchParams): TregRequest {
 	const search: TregSearch = TREG_SEARCHES[id];
 	const asked = params.parsedQuery ?? parseSearchQuery(params.query);
 	const after = startDate(asked, params);
 	const parsed = after === asked.after ? asked : { ...asked, after, hasDirectives: true };
 	const limit = Math.floor(clampNumResults(params.numSearchResults ?? params.limit, DEFAULT_RESULTS, MAX_RESULTS));
-	const query = [keywordQuery(id, parsed, search.syntax), ...(search.operators?.(parsed) ?? [])].filter(Boolean).join(" ");
-	const body: Row = { [search.queryField ?? "q"]: query, ...search.fields?.(parsed), ...(search.limit && { limit }) };
+	const query = [keywordQuery(provider, parsed, search.syntax), ...(search.operators?.(parsed) ?? [])]
+		.filter(Boolean)
+		.join(" ");
+	return {
+		search,
+		parsed,
+		body: { [search.queryField ?? "q"]: query, ...search.fields?.(parsed), ...(search.limit && { limit }) },
+		limit,
+		oldest: params.recency && after ? Date.parse(after) : undefined,
+	};
+}
 
+export function tregRows(provider: string, label: string, { search }: TregRequest, data: Row | null): unknown[] {
+	const rows = get(data, search.rows);
+	if (!Array.isArray(rows)) throw new SearchProviderError(provider, `${label}: Treg returned no result list`, 502);
+	return rows;
+}
+
+export function tregSources(
+	provider: string,
+	label: string,
+	{ search, limit, oldest }: TregRequest,
+	rows: readonly unknown[],
+): SearchSource[] {
+	const found = rows.flatMap(row => toSource(search, row) ?? []);
+	if (rows.length > 0 && found.length === 0) {
+		throw new SearchProviderError(provider, `${label}: Treg returned results in an unknown format`, 502);
+	}
+	const sources: SearchSource[] = [];
+	const seen = new Set<string>();
+	for (const source of found) {
+		if (sources.length >= limit) break;
+		// Few upstreams take a period, so dated rows outside it are dropped here.
+		if (oldest !== undefined && (latestTime(source) ?? oldest) < oldest) continue;
+		pushUnique(sources, seen, source);
+	}
+	return sources;
+}
+
+/** Runs one of {@link TREG_SEARCHES} on the token's free calls. */
+export async function searchTreg(id: TregSearchId, params: SearchParams, token: string): Promise<SearchResponse> {
+	const label = SEARCH_LABELS[id]!;
+	if (charged) throw chargeError(id, label);
+	const request = buildTregRequest(id, id, params);
 	const client: Client = {
 		id,
 		label,
 		fetch: params.fetch ?? fetch,
 		signal: withHardTimeout(params.signal, params.timeoutMs),
 	};
-	await confirmFree(client, search.endpoint);
-	const { data, response } = await call(client, search.endpoint, body, token);
+	await confirmFree(client, request.search.endpoint);
+	const { data, response } = await call(client, request.search.endpoint, request.body, token);
 
-	const rows = get(data, search.rows);
-	if (!Array.isArray(rows)) throw new SearchProviderError(id, `${label}: Treg returned no result list`, 502);
+	const rows = tregRows(id, label, request, data);
 	if (rows.length === 0) {
 		// A miss that ended early says nothing about whether there are results.
 		const stopped = response.headers.get("x-treg-route-stopped");
@@ -453,21 +505,6 @@ export async function searchTreg(id: TregSearchId, params: SearchParams, token: 
 		if (stopped === "free_call_max") {
 			throw new SearchProviderError(id, `${label}: no result from the sources a free Treg call covers`, 204);
 		}
-		return { provider: id, sources: [] };
 	}
-
-	const found = rows.flatMap(row => toSource(search, row) ?? []);
-	if (found.length === 0) {
-		throw new SearchProviderError(id, `${label}: Treg returned results in an unknown format`, 502);
-	}
-	const oldest = params.recency && after ? Date.parse(after) : undefined;
-	const sources: SearchSource[] = [];
-	const seen = new Set<string>();
-	for (const source of found) {
-		if (sources.length >= limit) break;
-		// Few upstreams take a period, so dated rows outside it are dropped here.
-		if (oldest !== undefined && (latestTime(source) ?? oldest) < oldest) continue;
-		pushUnique(sources, seen, source);
-	}
-	return { provider: id, sources };
+	return { provider: id, sources: tregSources(id, label, request, rows) };
 }

@@ -16,6 +16,13 @@ import { searchSecEdgar } from "./providers/sec";
 import { searchSerpApi } from "./providers/serpapi";
 import { searchSerpApiDirect, SERPAPI_VERTICAL_IDS, type SerpApiDirectId } from "./providers/serpapi-direct";
 import { searchTreg, TREG_SEARCH_IDS, TREG_SEARCHES, type TregSearchId } from "./providers/treg";
+import {
+	readTregPaidConfig,
+	searchTregPaid,
+	TREG_PAID_SEARCHES,
+	type TregPaidId,
+	tregPaidLabel,
+} from "./providers/treg-paid";
 import { searchVenice } from "./providers/venice";
 import { registerReranker, type Reranker } from "./rerank";
 import { SEARCH_LABELS, type SearchResponse } from "./search/types";
@@ -93,6 +100,18 @@ function tregEngine(id: TregSearchId): Engine {
 		credentials: tregCredential,
 		keyless: false,
 		search: (request, guard) => request.withApiKey(key => searchTreg(id, request, guard.keep(key))),
+	};
+}
+
+function tregPaidEngine(provider: TregPaidId, id: TregSearchId): Engine {
+	const description = TREG_SEARCHES[id].description.replace("Treg's daily free calls", "paid Treg calls");
+	return {
+		label: tregPaidLabel(id),
+		description: `${description}. COSTS MONEY: only when ${id} cannot answer`,
+		credentials: tregCredential,
+		keyless: false,
+		isAvailable: () => readTregPaidConfig() !== undefined,
+		search: (request, guard) => request.withApiKey(key => searchTregPaid(provider, request, guard.keep(key))),
 	};
 }
 
@@ -186,6 +205,15 @@ export function registerProviders(host: SearchHost): void {
 		logger: host.logger,
 	};
 	for (const [id, engine] of Object.entries(ENGINES)) attempt(id, () => registerEngine(recorder, id, engine));
+
+	const problems: string[] = [];
+	if (readTregPaidConfig(problems)) {
+		for (const [provider, id] of TREG_PAID_SEARCHES) {
+			// Not through `recorder`: `combined` would spend money without showing what each search cost.
+			attempt(provider, () => registerEngine(host, provider, tregPaidEngine(provider, id)));
+		}
+	}
+	for (const problem of problems) host.logger.error(`omp-search: ${problem}`);
 
 	attempt("providers.mcpSearch", () => registerMcpSearch(recorder));
 

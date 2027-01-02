@@ -8,6 +8,7 @@ import { clearPapersCache } from "../src/providers/papers/index";
 import { resetGdeltRequestSlotsForTests } from "../src/providers/gdelt";
 import { resetPaperSlotsForTests } from "../src/providers/papers/http";
 import { resetTregForTests } from "../src/providers/treg";
+import { TREG_LEDGER_FILE } from "../src/providers/treg-paid";
 import { resetOpenAireAllowanceForTests } from "../src/providers/papers/repositories";
 import { registerProviders } from "../src/register";
 import { parseSearchQuery } from "../src/search/query";
@@ -39,7 +40,9 @@ export function isolate(): { writeConfig(yaml: string): void } {
 		resetTregForTests();
 		resetOpenAireAllowanceForTests();
 	});
-	afterEach(() => fs.rmSync(path.join(dir, "config.yml"), { force: true }));
+	afterEach(() => {
+		for (const name of ["config.yml", TREG_LEDGER_FILE]) fs.rmSync(path.join(dir, name), { force: true });
+	});
 	afterAll(() => {
 		setAgentDir(previous);
 		for (const [name, value] of saved) {

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0
+
+- Search with paid Treg calls through `treg-paid` and the `treg-paid-…` providers. They are off until you set `tregPaid.dailyUsd` in your user `config.yml`. Each result shows its cost, and all omp sessions on the computer share the daily limit. The free `treg` providers still never make paid calls.
+- **Configuration change:** `treg-paid` and the `treg-paid-…` names are now taken. Rename an entry of `providers.mcpSearch` that uses one.
+
 ## 0.3.0
 
 - Works on official omp 19.9.0 and later. There, the `omp_search` tool reaches every standalone provider, including your MCP servers, and `web_search` runs the model providers' own searches. An omp with the `registerSearchProvider` extension API keeps the `web/<name>` providers.

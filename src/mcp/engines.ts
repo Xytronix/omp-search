@@ -13,6 +13,7 @@ import * as path from "node:path";
 import { isRecord } from "@oh-my-pi/pi-utils";
 import { SEARCH_LABELS } from "../search/types";
 import { PAPER_SOURCE_IDS } from "../providers/papers/types";
+import { TREG_PAID_SEARCHES } from "../providers/treg-paid";
 import { type ArgTemplate, parseArgs } from "./arguments";
 import { parseResults, type ResultShape } from "./results";
 
@@ -59,7 +60,9 @@ const ENGINE_ID = /^[a-z][a-z0-9-]{0,31}$/;
  * Ids an engine may not take: this extension's own providers and the ids omp
  * reads as choices. omp itself refuses the ids of its built-in engines.
  */
-const RESERVED_IDS: ReadonlySet<string> = new Set([...Object.keys(SEARCH_LABELS), ...PAPER_SOURCE_IDS, "auto", "none", "web", "hosted"]);
+const RESERVED_IDS: ReadonlySet<string> = new Set([
+	...Object.keys(SEARCH_LABELS), ...PAPER_SOURCE_IDS, ...TREG_PAID_SEARCHES.keys(), "auto", "none", "web", "hosted",
+]);
 
 const DEFAULT_MAX_RESULTS = 10;
 const MAX_RESULTS_CEILING = 50;

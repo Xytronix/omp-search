@@ -10,7 +10,7 @@
 		{
 			"name": "omp-search",
 			"description": "Web and academic search for omp, including Context7, Treg free search, SerpApi, SEC EDGAR, GDELT, Firecrawl Developer Index, custom MCP sources, reranking and structured lookups.",
-			"version": "0.3.0",
+			"version": "0.4.0",
 			"source": "./"
 		}
 	]
